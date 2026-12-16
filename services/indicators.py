@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 import pandas as pd
 
 
@@ -87,31 +88,53 @@ def rb_knox_divergence(
     rsi_arr = rsi.to_numpy(dtype=float, copy=False)
 
     start_idx = max(mom_period + 5, 20)
-    for i in range(start_idx, n):
-        w_start = max(0, i - look_back)
-        w_end = i - 1
-        if w_end <= w_start:
-            continue
+    if n <= start_idx or look_back <= 1 or mom_period < 1:
+        return pd.DataFrame(
+            {
+                "rsi": rsi,
+                "momentum": momentum,
+                "buy_signal": buy_signal,
+                "sell_signal": sell_signal,
+            },
+            index=ohlc.index,
+        )
 
-        # 1. Bearish Knoxville Divergence:
-        ob_indices = np.where((rsi_arr[w_start:w_end] >= rsi_ob) & (~np.isnan(mom_arr[w_start:w_end])))[0] + w_start
-        if len(ob_indices) > 0:
-            past_ob_high = np.nanmax(high_arr[ob_indices])
-            past_ob_mom = np.nanmax(mom_arr[ob_indices])
-            if high_arr[i] > past_ob_high and mom_arr[i] < past_ob_mom:
-                recent_high_max = np.nanmax(high_arr[max(0, i - mom_period):i])
-                if high_arr[i] >= recent_high_max:
-                    sell_signal[i] = True
+    # Vectorized sliding-window evaluation matching [max(0, i - look_back) : i - 1] exactly
+    valid_mom = ~np.isnan(mom_arr)
+    ob_mask = (rsi_arr >= rsi_ob) & valid_mom
+    os_mask = (rsi_arr <= rsi_os) & valid_mom
 
-        # 2. Bullish Knoxville Divergence:
-        os_indices = np.where((rsi_arr[w_start:w_end] <= rsi_os) & (~np.isnan(mom_arr[w_start:w_end])))[0] + w_start
-        if len(os_indices) > 0:
-            past_os_low = np.nanmin(low_arr[os_indices])
-            past_os_mom = np.nanmin(mom_arr[os_indices])
-            if low_arr[i] < past_os_low and mom_arr[i] > past_os_mom:
-                recent_low_min = np.nanmin(low_arr[max(0, i - mom_period):i])
-                if low_arr[i] <= recent_low_min:
-                    buy_signal[i] = True
+    win = look_back - 1
+    pad_ninf = np.full(win + 1, -np.inf)
+    pad_pinf = np.full(win + 1, np.inf)
+
+    ob_h = np.concatenate([pad_ninf, np.where(ob_mask & ~np.isnan(high_arr), high_arr, -np.inf)])
+    ob_m = np.concatenate([pad_ninf, np.where(ob_mask, mom_arr, -np.inf)])
+    os_l = np.concatenate([pad_pinf, np.where(os_mask & ~np.isnan(low_arr), low_arr, np.inf)])
+    os_m = np.concatenate([pad_pinf, np.where(os_mask, mom_arr, np.inf)])
+
+    past_ob_high = sliding_window_view(ob_h[:-1], win).max(axis=1)[:n]
+    past_ob_mom = sliding_window_view(ob_m[:-1], win).max(axis=1)[:n]
+    past_os_low = sliding_window_view(os_l[:-1], win).min(axis=1)[:n]
+    past_os_mom = sliding_window_view(os_m[:-1], win).min(axis=1)[:n]
+
+    h_pad = np.concatenate([np.full(mom_period, -np.inf), np.where(np.isnan(high_arr), -np.inf, high_arr)])
+    l_pad = np.concatenate([np.full(mom_period, np.inf), np.where(np.isnan(low_arr), np.inf, low_arr)])
+    recent_high_max = sliding_window_view(h_pad[:-1], mom_period).max(axis=1)[:n]
+    recent_low_min = sliding_window_view(l_pad[:-1], mom_period).min(axis=1)[:n]
+
+    sell_signal[start_idx:] = (
+        (high_arr[start_idx:] > past_ob_high[start_idx:])
+        & (mom_arr[start_idx:] < past_ob_mom[start_idx:])
+        & (high_arr[start_idx:] >= recent_high_max[start_idx:])
+        & np.isfinite(past_ob_high[start_idx:])
+    )
+    buy_signal[start_idx:] = (
+        (low_arr[start_idx:] < past_os_low[start_idx:])
+        & (mom_arr[start_idx:] > past_os_mom[start_idx:])
+        & (low_arr[start_idx:] <= recent_low_min[start_idx:])
+        & np.isfinite(past_os_low[start_idx:])
+    )
 
     return pd.DataFrame(
         {

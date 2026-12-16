@@ -42,15 +42,22 @@ pip install -r requirements.txt
 
 ### 2. Run Web Dashboard & API
 `ash
-uvicorn main:app --host 127.0.0.1 --port 8000
+uvicorn main:app --host 0.0.0.0 --port 8000
 `
-Open **[http://127.0.0.1:8000](http://127.0.0.1:8000)** in your browser.
+Open **[http://127.0.0.1:8000](http://127.0.0.1:8000)** in your browser, or click **Mobile (📱)** in the top bar for phone QR/install instructions.
 
-### 3. Run Automated Tests
+### 3. Mobile Support (Android & iOS) & Internet Anywhere
+- **Installable PWA**: Configured with /manifest.webmanifest, /sw.js, PNG app icons, iOS safe-area support, and a mobile bottom navigation dock.
+  - **Android (Chrome)**: Open your app URL → tap **⋮ Menu → Install app**.
+  - **iPhone / iPad (Safari)**: Open your app URL → tap **Share (⬆️) → Add to Home Screen**.
+- **Access Anywhere (4G/5G HTTPS Tunnel)**: Run [start_mobile_tunnel.bat](start_mobile_tunnel.bat) on Windows to generate a secure https://....trycloudflare.com URL.
+- **Cloud Deployment (Render / Railway / Docker)**: Ready via [
+ender.yaml](render.yaml), [Procfile](Procfile), and [Dockerfile](Dockerfile). Set Zerodha Redirect URL to https://<your-domain>/zerodha/callback if using Zerodha remotely.
+
+### 4. Run Automated Tests
 `ash
 pytest tests/ -v
 `
-
 ---
 
 ## 🛠️ API Reference

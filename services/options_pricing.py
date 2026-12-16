@@ -551,7 +551,22 @@ class OptionsPricingService:
             groww_data = GrowwOptionsService.get_instance().get_option_strikes(clean_sym, spot_price, expiry_date_str)
             if groww_data and groww_data.get("strikes"):
                 exp_info = NSEDerivativesMaster.resolve_expiry_date(expiry_date_str, clean_sym)
-                groww_data["days_to_expiry"] = exp_info["days_to_expiry"]
+                dte = float(exp_info["days_to_expiry"])
+                groww_data["days_to_expiry"] = dte
+                actual_spot = float(groww_data.get("spot_price") or spot_price)
+                for s in groww_data["strikes"]:
+                    if s.get("ce_delta") is None or float(s.get("ce_premium") or 0) <= 0:
+                        ce_calc = cls.calculate_bsm_price(actual_spot, s["strike"], dte, symbol=clean_sym, option_type="CE")
+                        if s.get("ce_delta") is None:
+                            s["ce_delta"] = ce_calc["delta"]
+                        if float(s.get("ce_premium") or 0) <= 0:
+                            s["ce_premium"] = ce_calc["premium"]
+                    if s.get("pe_delta") is None or float(s.get("pe_premium") or 0) <= 0:
+                        pe_calc = cls.calculate_bsm_price(actual_spot, s["strike"], dte, symbol=clean_sym, option_type="PE")
+                        if s.get("pe_delta") is None:
+                            s["pe_delta"] = pe_calc["delta"]
+                        if float(s.get("pe_premium") or 0) <= 0:
+                            s["pe_premium"] = pe_calc["premium"]
                 return groww_data
         except Exception as exc:
             logger.debug(f"Groww live strikes error for {clean_sym}: {exc}")
@@ -586,8 +601,10 @@ class OptionsPricingService:
                 "ce_tag": tag,
                 "pe_tag": pe_tag,
                 "ce_premium": ce_calc["premium"],
+                "ce_change_pct": 0.0,
                 "ce_delta": ce_calc["delta"],
                 "pe_premium": pe_calc["premium"],
+                "pe_change_pct": 0.0,
                 "pe_delta": pe_calc["delta"],
             })
 

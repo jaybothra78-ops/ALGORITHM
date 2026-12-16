@@ -242,10 +242,12 @@ class GrowwOptionsService:
             if strike <= 0:
                 continue
 
-            ce_ltp = round(float(ce.get("ltp") or 0.0), 2)
-            pe_ltp = round(float(pe.get("ltp") or 0.0), 2)
-            ce_oi = int(ce.get("openInterest") or 0)
-            pe_oi = int(pe.get("openInterest") or 0)
+            ce_ltp = round(float(ce.get("ltp") or ce.get("close") or 0.0), 2)
+            pe_ltp = round(float(pe.get("ltp") or pe.get("close") or 0.0), 2)
+            ce_oi = int(ce.get("openInterest") or 0) * lot_size
+            pe_oi = int(pe.get("openInterest") or 0) * lot_size
+            ce_chg_pct = round(float(ce.get("dayChangePerc") or 0.0), 2) if ce.get("dayChangePerc") is not None else None
+            pe_chg_pct = round(float(pe.get("dayChangePerc") or 0.0), 2) if pe.get("dayChangePerc") is not None else None
             ce_vol = int(ce.get("volume") or 0)
             pe_vol = int(pe.get("volume") or 0)
 
@@ -253,6 +255,8 @@ class GrowwOptionsService:
                 "strike": strike,
                 "ce_premium": ce_ltp,
                 "pe_premium": pe_ltp,
+                "ce_change_pct": ce_chg_pct,
+                "pe_change_pct": pe_chg_pct,
                 "ce_oi": ce_oi,
                 "pe_oi": pe_oi,
                 "ce_vol": ce_vol,
@@ -284,6 +288,8 @@ class GrowwOptionsService:
                 "strike": s["strike"],
                 "ce_premium": s["ce_premium"],
                 "pe_premium": s["pe_premium"],
+                "ce_change_pct": s.get("ce_change_pct"),
+                "pe_change_pct": s.get("pe_change_pct"),
                 "ce_tag": ce_tag,
                 "pe_tag": pe_tag,
                 "is_atm": is_atm,

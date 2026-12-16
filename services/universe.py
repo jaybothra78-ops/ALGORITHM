@@ -4,11 +4,18 @@ from __future__ import annotations
 import csv
 import json
 import re
+import threading
+import time
 from io import StringIO
 from pathlib import Path
 import requests
 from core.config import settings
 from core.logging import logger
+
+_PUBLIC_INDICES_CACHE: dict[str, set[str]] = {}
+_PUBLIC_INDICES_TS: float = 0.0
+_PUBLIC_INDICES_TTL: float = 1800.0
+_PUBLIC_INDICES_LOCK = threading.Lock()
 
 INDEX_URLS = {
     "Nifty50": "https://archives.nseindia.com/content/indices/ind_nifty50list.csv",
@@ -142,23 +149,44 @@ def import_tradingview_watchlist(url: str, custom_name: str | None = None, user_
     }
 
 
+def _load_public_indices() -> dict[str, set[str]]:
+    """Load public index constituents with a 30-minute in-memory cache."""
+    global _PUBLIC_INDICES_TS
+    now = time.time()
+    if _PUBLIC_INDICES_CACHE and (now - _PUBLIC_INDICES_TS) < _PUBLIC_INDICES_TTL:
+        return {k: set(v) for k, v in _PUBLIC_INDICES_CACHE.items()}
+
+    with _PUBLIC_INDICES_LOCK:
+        now = time.time()
+        if _PUBLIC_INDICES_CACHE and (now - _PUBLIC_INDICES_TS) < _PUBLIC_INDICES_TTL:
+            return {k: set(v) for k, v in _PUBLIC_INDICES_CACHE.items()}
+
+        fallback = _load_fallback()
+        fresh: dict[str, set[str]] = {}
+        for index_name, url in INDEX_URLS.items():
+            try:
+                response = requests.get(url, headers=HEADERS, timeout=5)
+                response.raise_for_status()
+                symbols = _symbols_from_csv(response.text)
+            except Exception:
+                symbols = fallback.get(index_name, set())
+            fresh[index_name] = set(symbols)
+
+        _PUBLIC_INDICES_CACHE.clear()
+        _PUBLIC_INDICES_CACHE.update(fresh)
+        _PUBLIC_INDICES_TS = time.time()
+        return {k: set(v) for k, v in fresh.items()}
+
+
 def load_universe(user_id: int | None = None) -> dict[str, set[str]]:
     """Return map of symbol -> set of index/watchlist memberships.
 
     If user_id is specified, includes that user's private custom watchlists.
     If user_id is None, includes only standard public market index constituents.
     """
-    fallback = _load_fallback()
     memberships: dict[str, set[str]] = {}
 
-    for index_name, url in INDEX_URLS.items():
-        try:
-            response = requests.get(url, headers=HEADERS, timeout=10)
-            response.raise_for_status()
-            symbols = _symbols_from_csv(response.text)
-        except Exception:
-            symbols = fallback.get(index_name, set())
-
+    for index_name, symbols in _load_public_indices().items():
         for s in symbols:
             memberships.setdefault(s, set()).add(index_name)
 
