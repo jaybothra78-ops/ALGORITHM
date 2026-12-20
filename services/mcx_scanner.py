@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import math
+import pickle
 import time
 import warnings
 import threading
@@ -161,6 +162,11 @@ TF_CACHE_TTL_MAP = {
     "3h": 120.0,
 }
 
+_GROWW_INDEX_MAP = {
+    "NIFTY50": "NIFTY",
+    "BANKNIFTY": "BANKNIFTY",
+}
+
 
 class MCXKnoxvilleScanner:
     """Singleton background engine for continuous 24/7 MCX Knoxville Divergence monitoring."""
@@ -184,10 +190,17 @@ class MCXKnoxvilleScanner:
         self._last_eval_sig: dict[str, tuple[Any, ...]] = {}
         self._candle_ttl: float = 25.0
         self._zerodha_last_error: str | None = None
+        self._tv_blocked_until: float = 0.0
         self._knox_bars_back: int = DEFAULT_KNOX_BARS_BACK
         self._knox_rsi_period: int = DEFAULT_KNOX_RSI_PERIOD
         self._knox_mom_period: int = DEFAULT_KNOX_MOM_PERIOD
         self._cache_lock = threading.Lock()
+        self._fetch_locks_guard = threading.Lock()
+        self._fetch_locks: dict[str, threading.Lock] = {}
+        self._bg_refresh_lock = threading.Lock()
+        self._bg_refresh_inflight: set[str] = set()
+        self._disk_cache_path = Path(__file__).resolve().parent.parent / "config" / "mcx_candles_cache.pkl"
+        self._load_disk_cache()
         self._session = requests.Session()
         self._session.headers.update({
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -238,13 +251,27 @@ class MCXKnoxvilleScanner:
                 },
             }
 
+    def _get_fetch_lock(self, cache_key: str) -> threading.Lock:
+        with self._fetch_locks_guard:
+            lock = self._fetch_locks.get(cache_key)
+            if lock is None:
+                lock = threading.Lock()
+                self._fetch_locks[cache_key] = lock
+            return lock
+
     def fetch_live_quotes(self, force: bool = False) -> dict[str, dict[str, Any]]:
-        """Fetch real-time, tick-for-tick MCX futures prices directly from TradingView futures scanner."""
+        """Fetch real-time quotes via Groww / TradingView / Upstox without stalling chart readers."""
         now = time.time()
         if not force and self._quotes_cache and (now - self._quotes_timestamp) < self._quotes_ttl:
             return self._quotes_cache
 
-        with self._quotes_lock:
+        if not force and self._quotes_cache:
+            if not self._quotes_lock.acquire(blocking=False):
+                return self._quotes_cache
+        else:
+            self._quotes_lock.acquire()
+
+        try:
             now = time.time()
             if not force and self._quotes_cache and (now - self._quotes_timestamp) < self._quotes_ttl:
                 return self._quotes_cache
@@ -256,59 +283,174 @@ class MCXKnoxvilleScanner:
                     groups.setdefault(market, []).append((sym_key, meta))
 
             fetched_any = False
-            for market, items in groups.items():
-                tickers = [meta["tv_ticker"] for _, meta in items]
-                payload = {
-                    "symbols": {"tickers": tickers},
-                    "columns": ["name", "close", "change", "change_abs", "high", "low", "open", "volume"],
-                }
-                try:
-                    resp = self._session.post(f"https://scanner.tradingview.com/{market}/scan", json=payload, timeout=2.8)
-                    if resp.status_code == 200:
-                        data = resp.json().get("data", [])
-                        for row in data:
-                            t_sym = row.get("s")
-                            d = row.get("d", [])
-                            if len(d) >= 7:
-                                for sym_key, meta in items:
-                                    if meta.get("tv_ticker") == t_sym:
-                                        ltp = float(d[1])
-                                        chg_pct = round(float(d[2]), 2)
-                                        chg_pts = round(float(d[3]), 2)
-                                        high = float(d[4])
-                                        low = float(d[5])
-                                        opn = float(d[6])
-                                        vol = int(d[7]) if len(d) > 7 and d[7] is not None else 0
+            updated_syms: set[str] = set()
 
-                                        q = {
-                                            "ltp": ltp,
-                                            "change_pct": chg_pct,
-                                            "change_pts": chg_pts,
-                                            "high": high,
-                                            "low": low,
-                                            "open": opn,
-                                            "volume": vol,
-                                            "timestamp": now,
-                                        }
-                                        self._quotes_cache[sym_key] = q
-                                        fetched_any = True
-                                        if sym_key in self._live_state:
-                                            st = self._live_state[sym_key]
-                                            st["latest_price"] = ltp
-                                            st["change_pct"] = chg_pct
-                                            st["change_pts"] = chg_pts
-                                            st["day_high"] = high
-                                            st["day_low"] = low
-                                            st["day_open"] = opn
-                                            st["volume"] = vol
-                                            st["last_scanned"] = datetime.datetime.now().isoformat()
+            # 1. Fetch zero-lag live quotes for NSE indices from Groww Live API
+            for sym_key, groww_sym in _GROWW_INDEX_MAP.items():
+                try:
+                    u_q = f"https://groww.in/v1/api/stocks_data/v1/tr_live_indices/exchange/NSE/segment/CASH/{groww_sym}/latest"
+                    r_q = self._session.get(u_q, headers={"User-Agent": "Mozilla/5.0"}, timeout=2.5)
+                    if r_q.status_code == 200:
+                        rq = r_q.json()
+                        ltp = float(rq.get("value") or rq.get("indexIndicativePrice") or rq.get("close") or 0.0)
+                        if ltp > 0:
+                            q = {
+                                "ltp": round(ltp, 2),
+                                "change_pct": round(float(rq.get("dayChangePerc") or 0.0), 2),
+                                "change_pts": round(float(rq.get("dayChange") or 0.0), 2),
+                                "high": round(float(rq.get("high") or ltp), 2),
+                                "low": round(float(rq.get("low") or ltp), 2),
+                                "open": round(float(rq.get("open") or ltp), 2),
+                                "volume": 0,
+                                "timestamp": now,
+                                "is_static_fallback": False,
+                            }
+                            self._quotes_cache[sym_key] = q
+                            updated_syms.add(sym_key)
+                            fetched_any = True
+                            if sym_key in self._live_state:
+                                st = self._live_state[sym_key]
+                                st["latest_price"] = q["ltp"]
+                                st["change_pct"] = q["change_pct"]
+                                st["change_pts"] = q["change_pts"]
+                                st["day_high"] = q["high"]
+                                st["day_low"] = q["low"]
+                                st["day_open"] = q["open"]
+                                st["last_scanned"] = datetime.datetime.now().isoformat()
                 except Exception as exc:
-                    logger.debug(f"TradingView live quote error ({market}): {exc}")
+                    logger.debug(f"Groww live index quote error ({sym_key}): {exc}")
+
+            if force or time.time() >= self._tv_blocked_until:
+                for market, items in groups.items():
+                    if all(k in updated_syms for k, _ in items):
+                        continue
+                    tickers = [meta["tv_ticker"] for _, meta in items]
+                    payload = {
+                        "symbols": {"tickers": tickers},
+                        "columns": ["name", "close", "change", "change_abs", "high", "low", "open", "volume"],
+                    }
+                    try:
+                        resp = self._session.post(f"https://scanner.tradingview.com/{market}/scan", json=payload, timeout=2.0)
+                        if resp.status_code in (401, 403):
+                            self._tv_blocked_until = time.time() + 300.0
+                        elif resp.status_code == 200:
+                            data = resp.json().get("data", [])
+                            for row in data:
+                                t_sym = row.get("s")
+                                d = row.get("d", [])
+                                if len(d) >= 7:
+                                    for sym_key, meta in items:
+                                        if meta.get("tv_ticker") == t_sym:
+                                            ltp = float(d[1])
+                                            chg_pct = round(float(d[2]), 2)
+                                            chg_pts = round(float(d[3]), 2)
+                                            high = float(d[4])
+                                            low = float(d[5])
+                                            opn = float(d[6])
+                                            vol = int(d[7]) if len(d) > 7 and d[7] is not None else 0
+
+                                            q = {
+                                                "ltp": ltp,
+                                                "change_pct": chg_pct,
+                                                "change_pts": chg_pts,
+                                                "high": high,
+                                                "low": low,
+                                                "open": opn,
+                                                "volume": vol,
+                                                "timestamp": now,
+                                                "is_static_fallback": False,
+                                            }
+                                            self._quotes_cache[sym_key] = q
+                                            updated_syms.add(sym_key)
+                                            fetched_any = True
+                                            if sym_key in self._live_state:
+                                                st = self._live_state[sym_key]
+                                                st["latest_price"] = ltp
+                                                st["change_pct"] = chg_pct
+                                                st["change_pts"] = chg_pts
+                                                st["day_high"] = high
+                                                st["day_low"] = low
+                                                st["day_open"] = opn
+                                                st["volume"] = vol
+                                                st["last_scanned"] = datetime.datetime.now().isoformat()
+                    except Exception as exc:
+                        logger.debug(f"TradingView live quote error ({market}): {exc}")
+
+            # Refresh any symbol not updated by Groww / TV scanner directly from Upstox live 1m intraday + daily close
+            refresh_syms = [k for k in MCX_COMMODITIES if k not in updated_syms]
+            if refresh_syms:
+                try:
+                    from concurrent.futures import ThreadPoolExecutor
+                    from services.upstox_feed import UpstoxPublicFeed
+
+                    upstox = UpstoxPublicFeed.get_instance()
+
+                    def _pull_upstox_quote(sym_k: str) -> tuple[str, dict[str, Any] | None]:
+                        try:
+                            q_live = upstox.fetch_live_quote(sym_k)
+                            if q_live:
+                                return sym_k, q_live
+                            existing = self._quotes_cache.get(sym_k)
+                            if existing and not existing.get("is_static_fallback"):
+                                return sym_k, None
+                            df_u = self._sanitize_ohlc_df(upstox.fetch_candles(sym_k, "15m"))
+                            if df_u.empty:
+                                return sym_k, None
+                            idx_ist = df_u.index.tz_convert("Asia/Kolkata")
+                            session_dates = idx_ist.date
+                            last_date = session_dates[-1]
+                            day_df = df_u[session_dates == last_date]
+                            prior_dates = [d for d in session_dates if d < last_date]
+                            prev_close = (
+                                float(df_u[session_dates == prior_dates[-1]]["Close"].iloc[-1])
+                                if prior_dates
+                                else float(day_df["Open"].iloc[0])
+                            )
+                            ltp_u = round(float(day_df["Close"].iloc[-1]), 2)
+                            opn_u = round(float(day_df["Open"].iloc[0]), 2)
+                            high_u = round(float(day_df["High"].max()), 2)
+                            low_u = round(float(day_df["Low"].min()), 2)
+                            chg_pts_u = round(ltp_u - prev_close, 2)
+                            chg_pct_u = round((chg_pts_u / prev_close) * 100.0, 2) if prev_close > 0 else 0.0
+                            vol_u = int(day_df["Volume"].sum()) if "Volume" in day_df.columns else 0
+                            return sym_k, {
+                                "ltp": ltp_u,
+                                "change_pct": chg_pct_u,
+                                "change_pts": chg_pts_u,
+                                "high": high_u,
+                                "low": low_u,
+                                "open": opn_u,
+                                "volume": vol_u,
+                                "timestamp": now,
+                                "is_static_fallback": False,
+                            }
+                        except Exception as exc_q:
+                            logger.debug(f"Upstox live quote error ({sym_k}): {exc_q}")
+                            return sym_k, None
+
+                    with ThreadPoolExecutor(max_workers=min(5, len(refresh_syms))) as qpool:
+                        for sym_key, q in qpool.map(_pull_upstox_quote, refresh_syms):
+                            if not q:
+                                continue
+                            self._quotes_cache[sym_key] = q
+                            fetched_any = True
+                            if sym_key in self._live_state:
+                                st = self._live_state[sym_key]
+                                st["latest_price"] = q["ltp"]
+                                st["change_pct"] = q["change_pct"]
+                                st["change_pts"] = q["change_pts"]
+                                st["day_high"] = q["high"]
+                                st["day_low"] = q["low"]
+                                st["day_open"] = q["open"]
+                                st["volume"] = q["volume"]
+                                st["last_scanned"] = datetime.datetime.now().isoformat()
+                except Exception as exc:
+                    logger.debug(f"Upstox parallel quote refresh error: {exc}")
 
             if fetched_any:
-                self._quotes_timestamp = now
+                self._quotes_timestamp = time.time()
 
-            # Ensure quotes_cache always has fallback for all symbols
+            # Ensure quotes_cache always has fallback for all symbols (e.g. offline mode)
             for sym_key, meta in MCX_COMMODITIES.items():
                 if sym_key not in self._quotes_cache:
                     def_p = meta.get("default_price", 1000.0)
@@ -321,12 +463,19 @@ class MCXKnoxvilleScanner:
                         "open": def_p * 0.995,
                         "volume": 12000,
                         "timestamp": now,
+                        "is_static_fallback": True,
                     }
 
             return self._quotes_cache
+        finally:
+            self._quotes_lock.release()
 
     def get_live_quote(self, sym_key: str) -> dict[str, Any]:
-        """Get the latest cached or freshly fetched quote for a symbol."""
+        """Get the latest cached quote immediately without blocking behind background quote sweeps."""
+        cached = self._quotes_cache.get(sym_key)
+        if cached and not cached.get("is_static_fallback"):
+            if (time.time() - float(cached.get("timestamp") or 0.0)) < 15.0:
+                return cached
         quotes = self.fetch_live_quotes(force=False)
         return quotes.get(sym_key, {})
 
@@ -608,150 +757,265 @@ class MCXKnoxvilleScanner:
         )
         return df
 
+    def _load_disk_cache(self):
+        """Warm in-memory candle cache at startup with ts=0.0 so first UI renders are 0ms while live refresh runs."""
+        try:
+            if not self._disk_cache_path.exists():
+                return
+            age = time.time() - self._disk_cache_path.stat().st_mtime
+            if age > 36 * 3600:
+                return
+            payload = pickle.loads(self._disk_cache_path.read_bytes())
+            if not isinstance(payload, dict) or payload.get("version") != 2:
+                return
+            frames = payload.get("frames")
+            if not isinstance(frames, dict):
+                return
+            with self._cache_lock:
+                for k, v in frames.items():
+                    if isinstance(v, tuple) and len(v) == 2 and isinstance(v[0], pd.DataFrame) and len(v[0]) >= 20:
+                        df_saved, src_saved = v
+                        self._candle_cache[k] = (0.0, df_saved, str(src_saved))
+                        self._last_source_by_key[k] = str(src_saved)
+        except Exception as exc:
+            logger.debug(f"MCX disk cache load skipped: {exc}")
+
+    def _save_disk_cache(self):
+        """Persist current valid candle cache cleanly to disk during background scans."""
+        try:
+            with self._cache_lock:
+                snapshot = {
+                    k: (v[1], v[2])
+                    for k, v in self._candle_cache.items()
+                    if v and isinstance(v[1], pd.DataFrame) and len(v[1]) >= 20 and v[2] in ("upstox", "groww", "zerodha")
+                }
+            if not snapshot:
+                return
+            self._disk_cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self._disk_cache_path.with_suffix(".pkl.tmp")
+            tmp_path.write_bytes(pickle.dumps({"version": 2, "frames": snapshot}, protocol=pickle.HIGHEST_PROTOCOL))
+            tmp_path.replace(self._disk_cache_path)
+        except Exception as exc:
+            logger.debug(f"MCX disk cache save skipped: {exc}")
+
+    def _schedule_bg_refresh(self, sym_key: str, timeframe: str):
+        """Trigger at most one non-blocking background refresh for a stale candle cache entry."""
+        cache_key = f"{sym_key}_{timeframe}"
+        with self._bg_refresh_lock:
+            if cache_key in self._bg_refresh_inflight:
+                return
+            self._bg_refresh_inflight.add(cache_key)
+
+        def _worker():
+            try:
+                self._fetch_data_with_source(sym_key, timeframe, force=False, allow_stale=False)
+            except Exception:
+                pass
+            finally:
+                with self._bg_refresh_lock:
+                    self._bg_refresh_inflight.discard(cache_key)
+
+        threading.Thread(target=_worker, name=f"MCXRefresh-{cache_key}", daemon=True).start()
+
     def clear_candle_cache(self):
         """Clear cached historical candles (e.g. right after Zerodha login)."""
         with self._cache_lock:
             self._candle_cache.clear()
             self._last_eval_sig.clear()
             self._zerodha_last_error = None
+            self._zerodha_perm_blocked = False
+
+    def _fetch_groww_index_candles(self, sym_key: str, timeframe: str) -> pd.DataFrame | None:
+        """Fetch real-time free NSE index candles from Groww Charting API."""
+        groww_sym = _GROWW_INDEX_MAP.get(sym_key)
+        if not groww_sym:
+            return None
+        iv_mins = 15 if timeframe == "15m" else 60
+        days_back = 10 if timeframe == "15m" else (25 if timeframe == "1h" else 45)
+        end_ms = int(time.time() * 1000)
+        start_ms = end_ms - (days_back * 86400 * 1000)
+        url = (
+            f"https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/{groww_sym}"
+            f"?endTimeInMillis={end_ms}&intervalInMinutes={iv_mins}&startTimeInMillis={start_ms}"
+        )
+        resp = self._session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=4.0)
+        if resp.status_code != 200:
+            return None
+        candles = resp.json().get("candles") or []
+        if not candles:
+            return None
+        rows = []
+        idx = []
+        for c in candles:
+            if len(c) < 5:
+                continue
+            ts = int(c[0])
+            idx.append(pd.Timestamp.fromtimestamp(ts, tz="UTC").tz_convert("Asia/Kolkata"))
+            rows.append({
+                "Open": float(c[1]),
+                "High": float(c[2]),
+                "Low": float(c[3]),
+                "Close": float(c[4]),
+                "Volume": float(c[5] or 0.0) if len(c) > 5 else 0.0,
+            })
+        if not rows:
+            return None
+        df = pd.DataFrame(rows, index=pd.DatetimeIndex(idx))
+        df = self._sanitize_ohlc_df(df)
+        if timeframe == "3h" and not df.empty:
+            df = self._resample_ohlc_3h(df, exchange_ist=True, bucket_offset="15min")
+        return df
 
     def _fetch_data_with_source(
-        self, sym_key: str, timeframe: str, force: bool = False
+        self, sym_key: str, timeframe: str, force: bool = False, allow_stale: bool = True
     ) -> tuple[pd.DataFrame, str]:
-        """Fetch OHLC data with multi-tier fallback: Zerodha -> Yahoo (scaled) -> Calibrated generator.
-        Returns (df, source) where source is 'zerodha', 'yahoo', or 'calibrated'.
-        """
+        """Fetch OHLC data with stale-while-revalidate caching + multi-tier fallback."""
         meta = MCX_COMMODITIES[sym_key]
         cache_key = f"{sym_key}_{timeframe}"
         now = time.time()
 
-        # 1. Per-timeframe smart cache (15m: 25s, 1h: 60s, 3h: 120s; 2s minimum guard when force=True)
+        # 1. Per-timeframe smart cache + non-blocking stale-while-revalidate for UI reads
         min_ttl = 2.0 if force else TF_CACHE_TTL_MAP.get(timeframe, self._candle_ttl)
+        stale_Entry: tuple[pd.DataFrame, str] | None = None
         with self._cache_lock:
             if cache_key in self._candle_cache:
                 c_time, c_df, c_src = self._candle_cache[cache_key]
-                if now - c_time < min_ttl:
+                age = now - c_time
+                if age < min_ttl:
                     self._last_source_by_key[cache_key] = c_src
                     return c_df.copy(), c_src
+                if allow_stale and not force and len(c_df) >= 20 and (c_time == 0.0 or age < 300.0):
+                    stale_Entry = (c_df.copy(), c_src)
+                    self._last_source_by_key[cache_key] = c_src
 
-        raw_df: pd.DataFrame | None = None
-        source = "calibrated"
+        if stale_Entry is not None:
+            self._schedule_bg_refresh(sym_key, timeframe)
+            return stale_Entry
 
-        # 2. Try Zerodha Kite Connect (real Indian MCX INR candles)
-        min_bars = 25 if timeframe == "3h" else 30
-        kite_key = os.getenv("KITE_API_KEY", "").strip()
-        kite_token = os.getenv("KITE_ACCESS_TOKEN", "").strip()
-        if kite_key and kite_token:
-            try:
-                from services.zerodha_service import ZerodhaKiteService
-                service = ZerodhaKiteService.get_instance()
-                if hasattr(service, "is_auth_backoff_active") and service.is_auth_backoff_active():
-                    self._zerodha_last_error = (
-                        service.get_auth_error() if hasattr(service, "get_auth_error") else None
-                    ) or "Zerodha session token expired or invalid"
-                else:
-                    kite_interval = TF_KITE_MAP.get(timeframe, "15minute")
-                    days_back = TF_KITE_DAYS_MAP.get(timeframe, 5)
-                    exch = meta.get("exchange", "MCX")
-                    candidates: list[dict[str, Any]] = []
-                    if exch == "NSE":
-                        nse_inst = service.get_instruments("NSE")
-                        if not nse_inst.empty and "tradingsymbol" in nse_inst.columns:
-                            matched = nse_inst[nse_inst["tradingsymbol"].str.upper() == meta["mcx_name"].upper()]
-                            if not matched.empty:
-                                candidates = matched.head(1).to_dict(orient="records")
-                        if not candidates and meta.get("nfo_name"):
-                            if hasattr(service, "get_active_future_candidates"):
-                                candidates = service.get_active_future_candidates(name=meta["nfo_name"], exchange="NFO")[:2]
-                    else:
-                        if hasattr(service, "get_active_future_candidates"):
-                            candidates = service.get_active_future_candidates(name=meta["mcx_name"], exchange="MCX")[:2]
-                        else:
-                            candidates = [service.find_active_future(name=meta["mcx_name"], exchange="MCX")]
+        with self._get_fetch_lock(cache_key):
+            now = time.time()
+            with self._cache_lock:
+                if cache_key in self._candle_cache:
+                    c_time, c_df, c_src = self._candle_cache[cache_key]
+                    if now - c_time < min_ttl:
+                        self._last_source_by_key[cache_key] = c_src
+                        return c_df.copy(), c_src
+                    if allow_stale and not force and len(c_df) >= 20 and (c_time == 0.0 or (now - c_time) < 300.0):
+                        self._last_source_by_key[cache_key] = c_src
+                        return c_df.copy(), c_src
 
-                    for active_contract in candidates:
-                        df_kite = self._sanitize_ohlc_df(
-                            service.get_historical_candles(
-                                instrument_token=active_contract["instrument_token"],
-                                interval=kite_interval,
-                                days_back=days_back,
-                            )
-                        )
-                        if timeframe == "3h" and not df_kite.empty:
-                            df_kite = self._resample_ohlc_3h(
-                                df_kite,
-                                exchange_ist=True,
-                                bucket_offset="15min" if exch == "NSE" else None,
-                            )
-                        if not df_kite.empty and len(df_kite) >= min_bars:
-                            raw_df = df_kite
-                            source = "zerodha"
-                            self._zerodha_last_error = None
-                            break
-                    if raw_df is None:
-                        self._zerodha_last_error = f"Zerodha returned insufficient {exch} bars"
-            except Exception as exc:
-                self._zerodha_last_error = str(exc)
-                logger.debug(f"Zerodha fetch failed for {sym_key} ({exc})")
-        else:
-            self._zerodha_last_error = "Zerodha daily session not connected"
-
-        # 3. Try Yahoo Finance fallback (isolated per-Ticker fetch; avoids yf.download global state)
-        if raw_df is None or raw_df.empty:
-            try:
-                import yfinance as yf
-                periods_map = meta.get("yahoo_periods") or TF_PERIOD_MAP
-                period = periods_map.get(timeframe, TF_PERIOD_MAP.get(timeframe, "5d"))
-                yf_interval = TF_YF_MAP.get(timeframe, "15m")
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", DeprecationWarning)
-                    df_yf = yf.Ticker(meta["yahoo_symbol"]).history(
-                        period=period,
-                        interval=yf_interval,
-                        auto_adjust=False,
-                        timeout=8,
-                    )
-                df_yf = self._sanitize_ohlc_df(df_yf)
-                if timeframe == "3h" and not df_yf.empty:
-                    is_nse = meta.get("exchange", "MCX") == "NSE"
-                    df_yf = self._resample_ohlc_3h(
-                        df_yf,
-                        exchange_ist=is_nse,
-                        bucket_offset="15min" if is_nse else None,
-                    )
-                if not df_yf.empty and len(df_yf) >= 20:
-                    raw_df = df_yf
-                    source = "yahoo"
-            except Exception as exc:
-                logger.debug(f"Yahoo finance fetch error for {sym_key}: {exc}")
-
-        # 4. If neither returned data, use calibrated continuous generator
-        if raw_df is None or raw_df.empty or len(raw_df) < 20:
-            raw_df = self._sanitize_ohlc_df(self._generate_calibrated_candles(sym_key, timeframe))
+            raw_df: pd.DataFrame | None = None
             source = "calibrated"
+            min_bars = 25 if timeframe == "3h" else 30
 
-        df = raw_df.iloc[-450:].copy() if len(raw_df) > 450 else raw_df.copy()
+            # 2. Try Groww real-time charting for NSE Indices (zero lag, no paid Kite API needed)
+            if sym_key in _GROWW_INDEX_MAP:
+                try:
+                    df_groww = self._fetch_groww_index_candles(sym_key, timeframe)
+                    if df_groww is not None and not df_groww.empty and len(df_groww) >= min_bars:
+                        raw_df = df_groww
+                        source = "groww"
+                except Exception as exc:
+                    logger.debug(f"Groww index candles failed for {sym_key}: {exc}")
 
-        # Scale USD COMEX/NYMEX bars when sourced from Yahoo; keep native INR indices unscaled
-        live_q = self.fetch_live_quotes(force=False).get(sym_key) or self.get_live_quote(sym_key)
-        live_ltp = float(live_q.get("ltp") or meta["default_price"])
+            # 3. Try Zerodha Kite Connect only when Groww didn't serve and Kite has valid active session
+            kite_key = os.getenv("KITE_API_KEY", "").strip()
+            kite_token = os.getenv("KITE_ACCESS_TOKEN", "").strip()
+            if raw_df is None and kite_key and kite_token and not getattr(self, "_zerodha_perm_blocked", False):
+                try:
+                    from services.zerodha_service import ZerodhaKiteService
+                    service = ZerodhaKiteService.get_instance()
+                    if hasattr(service, "is_auth_backoff_active") and service.is_auth_backoff_active():
+                        self._zerodha_last_error = (
+                            service.get_auth_error() if hasattr(service, "get_auth_error") else None
+                        ) or "Zerodha session token expired or invalid"
+                    elif hasattr(service, "verify_session") and not service.verify_session(ttl=300.0)[0]:
+                        self._zerodha_last_error = (
+                            service.get_auth_error() if hasattr(service, "get_auth_error") else None
+                        ) or "Zerodha session token expired or invalid"
+                    else:
+                        kite_interval = TF_KITE_MAP.get(timeframe, "15minute")
+                        days_back = TF_KITE_DAYS_MAP.get(timeframe, 5)
+                        exch = meta.get("exchange", "MCX")
+                        candidates: list[dict[str, Any]] = []
+                        if exch == "NSE":
+                            nse_inst = service.get_instruments("NSE")
+                            if not nse_inst.empty and "tradingsymbol" in nse_inst.columns:
+                                matched = nse_inst[nse_inst["tradingsymbol"].str.upper() == meta["mcx_name"].upper()]
+                                if not matched.empty:
+                                    candidates = matched.head(1).to_dict(orient="records")
+                            if not candidates and meta.get("nfo_name"):
+                                if hasattr(service, "get_active_future_candidates"):
+                                    candidates = service.get_active_future_candidates(name=meta["nfo_name"], exchange="NFO")[:2]
+                        else:
+                            if hasattr(service, "get_active_future_candidates"):
+                                candidates = service.get_active_future_candidates(name=meta["mcx_name"], exchange="MCX")[:2]
+                            else:
+                                candidates = [service.find_active_future(name=meta["mcx_name"], exchange="MCX")]
 
-        if source == "yahoo" and meta.get("scale_usd_to_inr", True) and len(df) > 0 and "Close" in df.columns:
-            price_cols = ["Open", "High", "Low", "Close"]
-            last_close = float(df["Close"].iloc[-1])
-            if live_ltp > 0 and last_close > 0 and (last_close < 500 or abs(last_close - live_ltp) / live_ltp > 0.5):
-                scale_ratio = live_ltp / last_close
-                df[price_cols] = df[price_cols] * scale_ratio
+                        for active_contract in candidates:
+                            df_kite = self._sanitize_ohlc_df(
+                                service.get_historical_candles(
+                                    instrument_token=active_contract["instrument_token"],
+                                    interval=kite_interval,
+                                    days_back=days_back,
+                                )
+                            )
+                            if timeframe == "3h" and not df_kite.empty:
+                                df_kite = self._resample_ohlc_3h(
+                                    df_kite,
+                                    exchange_ist=True,
+                                    bucket_offset="15min" if exch == "NSE" else None,
+                                )
+                            if not df_kite.empty and len(df_kite) >= min_bars:
+                                raw_df = df_kite
+                                source = "zerodha"
+                                self._zerodha_last_error = None
+                                break
+                        if raw_df is None:
+                            self._zerodha_last_error = f"Zerodha returned insufficient {exch} bars"
+                except Exception as exc:
+                    self._zerodha_last_error = str(exc)
+                    if "permission" in str(exc).lower():
+                        self._zerodha_perm_blocked = True
+                    logger.debug(f"Zerodha fetch failed for {sym_key} ({exc})")
+            elif raw_df is None and not kite_token:
+                self._zerodha_last_error = "Zerodha daily session not connected"
 
-        # Save to candle cache
-        with self._cache_lock:
-            self._candle_cache[cache_key] = (now, df.copy(), source)
-            self._last_source_by_key[cache_key] = source
-        return df, source
+            # 4. Try Upstox Public Market Data Feed (real Indian MCX INR & NSE candles, no account required)
+            if raw_df is None or raw_df.empty:
+                try:
+                    from services.upstox_feed import UpstoxPublicFeed
+                    df_up = self._sanitize_ohlc_df(UpstoxPublicFeed.get_instance().fetch_candles(sym_key, timeframe))
+                    if timeframe == "3h" and not df_up.empty:
+                        is_nse = meta.get("exchange", "MCX") == "NSE"
+                        df_up = self._resample_ohlc_3h(
+                            df_up,
+                            exchange_ist=True,
+                            bucket_offset="15min" if is_nse else None,
+                        )
+                    if not df_up.empty and len(df_up) >= 20:
+                        raw_df = df_up
+                        source = "upstox"
+                except Exception as exc:
+                    logger.debug(f"Upstox public feed error for {sym_key}: {exc}")
 
-    def fetch_data(self, sym_key: str, timeframe: str, force: bool = False) -> pd.DataFrame:
-        """Fetch OHLC data with multi-tier fallback: Zerodha -> Yahoo (scaled to tick) -> Calibrated generator."""
-        df, _ = self._fetch_data_with_source(sym_key, timeframe, force=force)
+            # 5. If neither returned data, use calibrated continuous generator
+            if raw_df is None or raw_df.empty or len(raw_df) < 20:
+                raw_df = self._sanitize_ohlc_df(self._generate_calibrated_candles(sym_key, timeframe))
+                source = "calibrated"
+
+            df = raw_df.iloc[-450:].copy() if len(raw_df) > 450 else raw_df.copy()
+
+            # Save to candle cache
+            with self._cache_lock:
+                self._candle_cache[cache_key] = (time.time(), df.copy(), source)
+                self._last_source_by_key[cache_key] = source
+            return df, source
+
+    def fetch_data(self, sym_key: str, timeframe: str, force: bool = False, allow_stale: bool = True) -> pd.DataFrame:
+        """Fetch OHLC data with multi-tier fallback: Groww (NSE) / Zerodha -> Upstox -> Calibrated."""
+        df, _ = self._fetch_data_with_source(sym_key, timeframe, force=force, allow_stale=allow_stale)
         return df
 
     def scan_symbol_timeframe(self, sym_key: str, tf: str):
@@ -759,7 +1023,7 @@ class MCXKnoxvilleScanner:
         if not self._running:
             return
         try:
-            df = self.fetch_data(sym_key, tf)
+            df = self.fetch_data(sym_key, tf, force=False, allow_stale=False)
         except Exception as e:
             logger.debug(f"Error fetching {sym_key} ({tf}): {e}")
             return
@@ -790,18 +1054,33 @@ class MCXKnoxvilleScanner:
         markers: list[dict[str, Any]] = []
         sig_flags: list[tuple[bool, bool, float, float]] = []
 
-        for i in range(len(df)):
-            idx = df.index[i]
-            row = df.iloc[i]
-            ts_sec = int(idx.timestamp())
-            op = round(float(row["Open"]), 2)
-            hi = round(float(row["High"]), 2)
-            lo = round(float(row["Low"]), 2)
-            cl = round(float(row["Close"]), 2)
+        ts_list = [int(ts.timestamp()) for ts in df.index]
+        op_arr = df["Open"].to_numpy(dtype=float, copy=False)
+        hi_arr = df["High"].to_numpy(dtype=float, copy=False)
+        lo_arr = df["Low"].to_numpy(dtype=float, copy=False)
+        cl_arr = df["Close"].to_numpy(dtype=float, copy=False)
+        buy_arr = signals["buy_signal"].to_numpy(dtype=bool, copy=False)
+        sell_arr = signals["sell_signal"].to_numpy(dtype=bool, copy=False)
+        rsi_arr = signals["rsi"].to_numpy(dtype=float, copy=False) if "rsi" in signals.columns else np.full(len(df), 50.0)
+        mom_arr = signals["momentum"].to_numpy(dtype=float, copy=False) if "momentum" in signals.columns else np.zeros(len(df))
+
+        for ts_sec, raw_op, raw_hi, raw_lo, raw_cl, is_buy, is_sell, raw_rsi, raw_mom in zip(
+            ts_list, op_arr, hi_arr, lo_arr, cl_arr, buy_arr, sell_arr, rsi_arr, mom_arr
+        ):
+            op = round(float(raw_op), 2)
+            hi = round(float(raw_hi), 2)
+            lo = round(float(raw_lo), 2)
+            cl = round(float(raw_cl), 2)
             if not (math.isfinite(op) and math.isfinite(hi) and math.isfinite(lo) and math.isfinite(cl)):
                 continue
-            hi = max(hi, op, cl)
-            lo = min(lo, op, cl)
+            if hi < op:
+                hi = op
+            if hi < cl:
+                hi = cl
+            if lo > op:
+                lo = op
+            if lo > cl:
+                lo = cl
             candles.append({
                 "time": ts_sec,
                 "open": op,
@@ -809,13 +1088,9 @@ class MCXKnoxvilleScanner:
                 "low": lo,
                 "close": cl,
             })
-
-            sig_row = signals.iloc[i]
-            is_buy = bool(sig_row["buy_signal"])
-            is_sell = bool(sig_row["sell_signal"])
-            rsi_val = float(sig_row["rsi"]) if "rsi" in sig_row and pd.notna(sig_row["rsi"]) else 50.0
-            mom_val = float(sig_row["momentum"]) if "momentum" in sig_row and pd.notna(sig_row["momentum"]) else 0.0
-            sig_flags.append((is_buy, is_sell, rsi_val, mom_val))
+            rsi_val = float(raw_rsi) if math.isfinite(raw_rsi) else 50.0
+            mom_val = float(raw_mom) if math.isfinite(raw_mom) else 0.0
+            sig_flags.append((bool(is_buy), bool(is_sell), rsi_val, mom_val))
 
         n_candles = len(candles)
         step_secs = TF_MINUTES_MAP.get(timeframe, 15) * 60
@@ -1145,6 +1420,43 @@ class MCXKnoxvilleScanner:
         self._send_telegram_notification(test_alert)
         return test_alert
 
+    @staticmethod
+    def _apply_live_quote_to_last_bar(
+        df: pd.DataFrame,
+        timeframe: str,
+        live_q: dict[str, Any] | None,
+        source: str,
+        now_utc: pd.Timestamp | None = None,
+    ) -> bool:
+        """Align only an active in-progress candle with a fresh live quote; never mutate closed historical bars."""
+        if source not in ("upstox", "groww") or not live_q or live_q.get("is_static_fallback") or df.empty:
+            return False
+
+        live_ltp = float(live_q.get("ltp") or 0.0)
+        if not math.isfinite(live_ltp) or live_ltp <= 0:
+            return False
+
+        now_ts = now_utc if now_utc is not None else pd.Timestamp.now(tz="UTC")
+        quote_ts = float(live_q.get("timestamp") or 0.0)
+        if quote_ts > 0 and (now_ts.timestamp() - quote_ts) > 120.0:
+            return False
+
+        last_idx = df.index[-1]
+        last_utc = last_idx.tz_localize("UTC") if last_idx.tzinfo is None else last_idx.tz_convert("UTC")
+        tf_secs = float(TF_MINUTES_MAP.get(timeframe, 15) * 60)
+        bar_age_secs = (now_ts - last_utc).total_seconds()
+        if not (0.0 <= bar_age_secs < tf_secs):
+            return False
+
+        last_close = float(df["Close"].iloc[-1])
+        if last_close <= 0 or abs(live_ltp - last_close) / last_close >= 0.02:
+            return False
+
+        df.at[last_idx, "Close"] = live_ltp
+        df.at[last_idx, "High"] = max(float(df.at[last_idx, "High"]), live_ltp)
+        df.at[last_idx, "Low"] = min(float(df.at[last_idx, "Low"]), live_ltp)
+        return True
+
     def get_chart_data(
         self,
         sym_key: str,
@@ -1167,16 +1479,7 @@ class MCXKnoxvilleScanner:
             source = "calibrated"
 
         live_q = self.get_live_quote(sym_key)
-        live_ltp = float(live_q.get("ltp") or 0.0)
-        if source == "yahoo" and not df.empty and math.isfinite(live_ltp) and live_ltp > 0:
-            # Keep final candle aligned with current live quote across cached 15m/1h/3h timeframes
-            last_close = float(df["Close"].iloc[-1])
-            max_gap = 0.25 if meta.get("scale_usd_to_inr", True) else 0.05
-            if last_close > 0 and abs(live_ltp - last_close) / last_close < max_gap:
-                last_idx = df.index[-1]
-                df.at[last_idx, "Close"] = live_ltp
-                df.at[last_idx, "High"] = max(float(df.at[last_idx, "High"]), live_ltp)
-                df.at[last_idx, "Low"] = min(float(df.at[last_idx, "Low"]), live_ltp)
+        self._apply_live_quote_to_last_bar(df, timeframe, live_q, source)
 
         cfg = self.get_knox_settings()
         eff_bars_back = max(10, min(500, int(bars_back))) if bars_back is not None else cfg["bars_back"]
@@ -1274,8 +1577,11 @@ class MCXKnoxvilleScanner:
                 # 1. Refresh live tick quotes from TradingView scanner
                 self.fetch_live_quotes(force=True)
 
-                # 2. Parallel sweep across all commodities & indices across timeframes
-                tasks = [(s, t) for s in MCX_COMMODITIES.keys() for t in MCX_TIMEFRAMES]
+                # 2. Parallel sweep across all commodities & indices (prioritizing 15m charts first)
+                tasks = sorted(
+                    [(s, t) for s in MCX_COMMODITIES.keys() for t in MCX_TIMEFRAMES],
+                    key=lambda st: (0 if st[1] == "15m" else (1 if st[1] == "1h" else 2), 0 if st[0] in ("CRUDEOIL", "GOLD", "SILVER") else 1),
+                )
                 with ThreadPoolExecutor(max_workers=min(10, len(tasks))) as pool:
                     futures = [pool.submit(self.scan_symbol_timeframe, sym, tf) for sym, tf in tasks]
                     for f in as_completed(futures):
@@ -1285,6 +1591,7 @@ class MCXKnoxvilleScanner:
                             f.result()
                         except Exception as e:
                             logger.debug(f"Scan task error: {e}")
+                self._save_disk_cache()
             except Exception as loop_err:
                 logger.debug(f"MCX loop iteration error: {loop_err}")
 

@@ -35,6 +35,7 @@ class ZerodhaKiteService:
 
     def __init__(self, api_key: str | None = None, api_secret: str | None = None):
         self._lock = threading.Lock()
+        self._inst_dl_lock = threading.Lock()
         self._instruments_cache: dict[str, tuple[datetime.date, list[dict[str, Any]]]] = {}
         self._instruments_error_until: dict[str, float] = {}
         self._instruments_error_msg: dict[str, str] = {}
@@ -103,10 +104,13 @@ class ZerodhaKiteService:
             else:
                 self.api_secret = new_secret
 
-    def verify_session(self, ttl: float = 45.0) -> tuple[bool, str | None, str | None, str | None]:
+    def verify_session(self, ttl: float = 300.0) -> tuple[bool, str | None, str | None, str | None]:
         """Verify whether the current Kite access_token is actually valid (cached briefly)."""
         if not (self.access_token and self.kite):
             return False, None, None, "No access token configured"
+
+        if self.is_auth_backoff_active():
+            return False, None, None, self._last_auth_error or "Zerodha session token expired or invalid"
 
         now_ts = time.time()
         with self._lock:
@@ -127,7 +131,7 @@ class ZerodhaKiteService:
             result = (False, None, None, err_msg)
             if self._is_auth_exception(exc):
                 with self._lock:
-                    self._auth_backoff_until = now_ts + 120.0
+                    self._auth_backoff_until = now_ts + 21600.0
                     self._last_auth_error = err_msg
 
         with self._lock:
@@ -218,19 +222,29 @@ class ZerodhaKiteService:
                 return cached[1]
             if not self.kite:
                 raise ValueError("KiteConnect is not initialized.")
+            if not self.access_token or self.is_auth_backoff_active():
+                raise RuntimeError(self._last_auth_error or "Zerodha session token expired or invalid")
             now_ts = time.time()
             if now_ts < self._instruments_error_until.get(exchange, 0.0):
                 raise RuntimeError(self._instruments_error_msg.get(exchange, "Instrument fetch cooldown active"))
+
+        with self._inst_dl_lock:
+            with self._lock:
+                cached = self._instruments_cache.get(exchange)
+                if cached and cached[0] == today:
+                    return cached[1]
             try:
                 logger.info(f"Downloading {exchange} instruments from Zerodha...")
                 instruments = self.kite.instruments(exchange)
-                self._instruments_cache[exchange] = (today, instruments)
-                self._instruments_error_until.pop(exchange, None)
-                self._instruments_error_msg.pop(exchange, None)
+                with self._lock:
+                    self._instruments_cache[exchange] = (today, instruments)
+                    self._instruments_error_until.pop(exchange, None)
+                    self._instruments_error_msg.pop(exchange, None)
                 return instruments
             except Exception as exc:
-                self._instruments_error_until[exchange] = now_ts + 15.0
-                self._instruments_error_msg[exchange] = str(exc)
+                with self._lock:
+                    self._instruments_error_until[exchange] = time.time() + 15.0
+                    self._instruments_error_msg[exchange] = str(exc)
                 raise
 
     def get_active_future_candidates(self, name: str = "CRUDEOIL", exchange: str = "MCX") -> list[dict[str, Any]]:
@@ -297,7 +311,7 @@ class ZerodhaKiteService:
         except Exception as exc:
             if self._is_auth_exception(exc):
                 with self._lock:
-                    self._auth_backoff_until = time.time() + 120.0
+                    self._auth_backoff_until = time.time() + 21600.0
                     self._last_auth_error = str(exc)
             raise
 

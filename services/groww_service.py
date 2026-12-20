@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 import requests
+from requests.adapters import HTTPAdapter
 from core.logging import logger
 
 
@@ -32,8 +33,23 @@ class GrowwOptionsService:
     def get_instance(cls) -> GrowwOptionsService:
         if cls._instance is None:
             cls._instance = GrowwOptionsService()
+            cls._instance._init_session()
             cls._instance._load_slugs()
         return cls._instance
+
+    def _init_session(self) -> None:
+        """Initialize persistent HTTP keep-alive session for Groww API."""
+        session = requests.Session()
+        session.headers.update(self._HEADERS)
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
+        self._session = session
+
+    def _http_get(self, url: str, timeout: int = 5) -> requests.Response:
+        if not getattr(self, "_session", None):
+            self._init_session()
+        return self._session.get(url, timeout=timeout)
 
     def _load_slugs(self) -> None:
         """Load pre-compiled universe F&O slugs from config/groww_fno_slugs.json."""
@@ -91,7 +107,7 @@ class GrowwOptionsService:
 
         try:
             url = f"https://groww.in/v1/api/search/v1/entity?app=false&entity_type=Stocks&query={clean_sym}"
-            resp = requests.get(url, headers=self._HEADERS, timeout=4)
+            resp = self._http_get(url, timeout=4)
             if resp.status_code == 200:
                 data = resp.json()
                 for item in data.get("content", []):
@@ -142,7 +158,7 @@ class GrowwOptionsService:
             url += f"?expiry={expiry}"
 
         try:
-            resp = requests.get(url, headers=self._HEADERS, timeout=5)
+            resp = self._http_get(url, timeout=5)
             if resp.status_code == 200:
                 data = resp.json()
                 self._CHAIN_CACHE[cache_key] = (now, data)

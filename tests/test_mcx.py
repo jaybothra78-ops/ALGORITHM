@@ -111,7 +111,7 @@ def test_mcx_chart_api_endpoint():
             assert payload["symbol"] == "CRUDEOIL"
             assert payload["timeframe"] == tf
             assert payload["tv_widget_symbol"] == "TVC:USOIL"
-            assert payload["source"] in ("zerodha", "yahoo", "calibrated")
+            assert payload["source"] in ("zerodha", "upstox", "groww", "calibrated")
             assert "zerodha_authenticated" in payload
             assert "fetched_at" in payload
             assert len(payload["candles"]) >= 20
@@ -359,38 +359,30 @@ def test_mcx_3h_resampling_from_hourly_zerodha_bars():
     scanner.clear_candle_cache()
 
 
-def test_mcx_yahoo_3h_uses_hourly_fetch_and_resamples():
-    """Yahoo fallback for 3h fetches 1h interval (valid yfinance interval) and resamples to 3h bars."""
+def test_mcx_upstox_3h_resamples_real_mcx_hourly():
+    """Upstox public feed for 3h fetches 1h MCX bars and resamples to 3h IST bars."""
     scanner = MCXKnoxvilleScanner.get_instance()
     scanner.clear_candle_cache()
 
-    dates = pd.date_range("2026-11-10 00:00:00+00:00", periods=90, freq="1h")
-    yf_df = pd.DataFrame(
+    dates = pd.date_range("2026-11-10 09:00:00+05:30", periods=90, freq="1h")
+    up_df = pd.DataFrame(
         {
-            "Open": np.linspace(70.0, 80.0, 90),
-            "High": np.linspace(71.0, 81.0, 90),
-            "Low": np.linspace(69.0, 79.0, 90),
-            "Close": np.linspace(70.5, 80.5, 90),
+            "Open": np.linspace(7200.0, 7300.0, 90),
+            "High": np.linspace(7210.0, 7310.0, 90),
+            "Low": np.linspace(7190.0, 7290.0, 90),
+            "Close": np.linspace(7205.0, 7305.0, 90),
+            "Volume": np.full(90, 500.0),
         },
         index=dates,
     )
-    seen_history_args: list[dict[str, object]] = []
-
-    class _FakeTicker:
-        def __init__(self, symbol):
-            self.symbol = symbol
-
-        def history(self, **kwargs):
-            seen_history_args.append(kwargs)
-            return yf_df
 
     with patch.dict("os.environ", {"KITE_API_KEY": "", "KITE_ACCESS_TOKEN": ""}), \
-         patch("yfinance.Ticker", side_effect=lambda sym: _FakeTicker(sym)):
+         patch("services.upstox_feed.UpstoxPublicFeed.fetch_candles", return_value=up_df):
         df, src = scanner._fetch_data_with_source("CRUDEOIL", "3h", force=True)
 
-    assert src == "yahoo"
-    assert seen_history_args and seen_history_args[0]["interval"] == "1h"
+    assert src == "upstox"
     assert len(df) == 30
+    assert math.isclose(float(df["Close"].iloc[-1]), 7305.0, rel_tol=1e-6)
     scanner.clear_candle_cache()
 
 
@@ -563,12 +555,12 @@ def test_mcx_includes_nifty50_and_banknifty_endpoints():
             return idx_df
 
     with patch.dict("os.environ", {"KITE_API_KEY": "", "KITE_ACCESS_TOKEN": ""}), \
-         patch("yfinance.Ticker", side_effect=lambda sym: _FakeIdxTicker(sym)):
+         patch.object(scanner, "_fetch_groww_index_candles", return_value=None), \
+         patch("services.upstox_feed.UpstoxPublicFeed.fetch_candles", return_value=idx_df):
         df_fetched, src = scanner._fetch_data_with_source("NIFTY50", "15m", force=True)
 
-    assert src == "yahoo"
+    assert src == "upstox"
     assert len(df_fetched) == 45
-    # Index closes must stay untouched at real NSE levels (never USD-rescaled to quote cache)
     assert math.isclose(float(df_fetched["Close"].iloc[-1]), 25930.0, rel_tol=1e-6)
 
     with TestClient(app) as client:
@@ -665,3 +657,200 @@ def test_zerodha_credentials_endpoint_masks_and_updates_login_url():
     svc.api_secret = orig_secret
     svc.access_token = orig_token
     svc.refresh_credentials()
+
+
+def test_upstox_live_quote_and_future_to_date():
+    """UpstoxPublicFeed computes change against prior daily close and queries future to_date."""
+    import datetime
+    from unittest.mock import MagicMock
+    from services.upstox_feed import UpstoxPublicFeed
+
+    feed = UpstoxPublicFeed()
+    requested_urls: list[str] = []
+
+    def _fake_get(url, timeout=8):
+        requested_urls.append(url)
+        resp = MagicMock()
+        resp.status_code = 200
+        if "/days/1/" in url:
+            resp.json.return_value = {
+                "data": {
+                    "candles": [
+                        ["2026-12-17T00:00:00+05:30", 7280.0, 7570.0, 7280.0, 7505.0, 12363, 6472],
+                        ["2026-12-16T00:00:00+05:30", 7055.0, 7265.0, 7012.0, 7245.0, 32452, 12557],
+                    ]
+                }
+            }
+        elif "/intraday/" in url and "/minutes/1" in url:
+            resp.json.return_value = {
+                "data": {
+                    "candles": [
+                        ["2026-12-18T21:56:00+05:30", 7524.0, 7534.0, 7524.0, 7534.0, 16, 5907],
+                        ["2026-12-18T09:00:00+05:30", 7485.0, 7500.0, 7480.0, 7490.0, 22, 5800],
+                    ]
+                }
+            }
+        else:
+            resp.json.return_value = {"data": {"candles": []}}
+        return resp
+
+    with patch.object(feed, "get_candidate_instrument_keys", return_value=["MCX_FO|576264"]), \
+         patch.object(feed._session, "get", side_effect=_fake_get):
+        q = feed.fetch_live_quote("CRUDEOIL")
+
+    assert q is not None
+    assert q["ltp"] == 7534.0
+    assert q["open"] == 7485.0
+    assert q["high"] == 7534.0
+    assert q["low"] == 7480.0
+    assert q["volume"] == 38
+    assert math.isclose(q["change_pts"], 29.0, rel_tol=1e-6)
+    expected_to_date = (datetime.date.today() + datetime.timedelta(days=2)).isoformat()
+    assert any(expected_to_date in u for u in requested_urls)
+
+
+def test_fetch_live_quotes_refreshes_existing_mcx_from_upstox():
+    """fetch_live_quotes continuously refreshes cached MCX symbols via Upstox even when TV returns 403."""
+    from unittest.mock import MagicMock
+    from services.upstox_feed import UpstoxPublicFeed
+
+    scanner = MCXKnoxvilleScanner.get_instance()
+    orig_cache = dict(scanner._quotes_cache)
+    try:
+        # Simulate non-fallback cached startup quote that must still refresh cleanly
+        scanner._quotes_cache["CRUDEOIL"] = {
+            "ltp": 7239.0,
+            "change_pct": 0.0,
+            "change_pts": 0.0,
+            "high": 7250.0,
+            "low": 7200.0,
+            "open": 7210.0,
+            "volume": 100,
+            "timestamp": 1.0,
+            "is_static_fallback": False,
+        }
+
+        def _fake_post(url, **kwargs):
+            r = MagicMock()
+            r.status_code = 403
+            return r
+
+        def _fake_get(url, **kwargs):
+            r = MagicMock()
+            r.status_code = 404
+            return r
+
+        def _fake_upstox_quote(sym_k):
+            prices = {"CRUDEOIL": 7534.0, "GOLD": 125405.0, "SILVER": 150445.0, "NIFTY50": 25728.55, "BANKNIFTY": 63909.6}
+            val = prices[sym_k]
+            return {
+                "ltp": val,
+                "open": val - 10.0,
+                "high": val + 10.0,
+                "low": val - 15.0,
+                "volume": 500,
+                "change_pts": 12.0,
+                "change_pct": 0.15,
+                "timestamp": 9999999999.0,
+                "is_static_fallback": False,
+            }
+
+        with patch.object(scanner._session, "post", side_effect=_fake_post), \
+             patch.object(scanner._session, "get", side_effect=_fake_get), \
+             patch.object(UpstoxPublicFeed, "fetch_live_quote", side_effect=_fake_upstox_quote):
+            quotes = scanner.fetch_live_quotes(force=True)
+
+        assert quotes["CRUDEOIL"]["ltp"] == 7534.0
+        assert quotes["GOLD"]["ltp"] == 125405.0
+        assert quotes["SILVER"]["ltp"] == 150445.0
+    finally:
+        scanner._quotes_cache = orig_cache
+
+
+def test_mcx_closed_bar_not_corrupted_by_newer_quote():
+    """Closed historical candles must never be overwritten by a newer session's live quote."""
+    idx = pd.to_datetime(["2026-12-17T23:30:00+05:30", "2026-12-17T23:45:00+05:30"], utc=True)
+    df = pd.DataFrame(
+        {
+            "Open": [126950.0, 127086.0],
+            "High": [127162.0, 127164.0],
+            "Low": [126939.0, 127060.0],
+            "Close": [127100.0, 127126.0],
+        },
+        index=idx,
+    )
+
+    # Later session quote must NOT turn the Dec 17 closed 23:45 bar into a synthetic 1,364pt drop
+    later_now = pd.Timestamp("2026-12-19T00:15:00+05:30").tz_convert("UTC")
+    applied_stale = MCXKnoxvilleScanner._apply_live_quote_to_last_bar(
+        df,
+        "15m",
+        {"ltp": 125800.0, "timestamp": later_now.timestamp(), "is_static_fallback": False},
+        source="upstox",
+        now_utc=later_now,
+    )
+    assert applied_stale is False
+    assert df.iloc[-1]["Close"] == 127126.0
+    assert df.iloc[-1]["Low"] == 127060.0
+
+    # Active in-progress bar inside the 15m window SHOULD align smoothly
+    active_now = pd.Timestamp("2026-12-17T23:52:00+05:30").tz_convert("UTC")
+    applied_live = MCXKnoxvilleScanner._apply_live_quote_to_last_bar(
+        df,
+        "15m",
+        {"ltp": 127210.0, "timestamp": active_now.timestamp(), "is_static_fallback": False},
+        source="upstox",
+        now_utc=active_now,
+    )
+    assert applied_live is True
+    assert df.iloc[-1]["Close"] == 127210.0
+    assert df.iloc[-1]["High"] == 127210.0
+
+
+def test_upstox_fetch_candles_chunks_recent_and_prior_windows():
+    """UpstoxPublicFeed splits 15m fetches across chunked windows so latest bars are never truncated."""
+    import datetime
+    from unittest.mock import MagicMock
+    from services.upstox_feed import UpstoxPublicFeed
+
+    feed = UpstoxPublicFeed()
+    seen_urls: list[str] = []
+    today = datetime.date.today()
+
+    def _fake_get(url, timeout=5):
+        seen_urls.append(url)
+        r = MagicMock()
+        r.status_code = 200
+        if "/intraday/" in url:
+            r.json.return_value = {"data": {"candles": []}}
+        elif (today - datetime.timedelta(days=11)).isoformat() in url:
+            # Recent chunk (12 candles Dec 18)
+            r.json.return_value = {
+                "data": {
+                    "candles": [
+                        [f"2026-12-18T{10 + i // 4:02d}:{(i % 4) * 15:02d}:00+05:30", 125800.0, 125900.0, 125750.0, 125820.0, 50, 1000]
+                        for i in range(12)
+                    ]
+                }
+            }
+        else:
+            # Prior chunk (12 candles Dec 10)
+            r.json.return_value = {
+                "data": {
+                    "candles": [
+                        [f"2026-12-10T{10 + i // 4:02d}:{(i % 4) * 15:02d}:00+05:30", 126000.0, 126100.0, 125950.0, 126020.0, 50, 1000]
+                        for i in range(12)
+                    ]
+                }
+            }
+        return r
+
+    with patch.object(feed, "get_candidate_instrument_keys", return_value=["MCX_FO|559933"]), \
+         patch.object(feed._session, "get", side_effect=_fake_get):
+        df = feed.fetch_candles("GOLD", "15m")
+
+    assert len(df) == 24
+    assert df.index.max().tz_convert("Asia/Kolkata").strftime("%Y-%m-%d") == "2026-12-18"
+    assert len([u for u in seen_urls if "/historical-candle/" in u and "/intraday/" not in u]) == 2
+
+

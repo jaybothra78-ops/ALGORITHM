@@ -181,6 +181,24 @@ def get_universe_symbols_endpoint(
         raise HTTPException(500, f"Failed to retrieve universe symbols: {exc}") from exc
 
 
+@router.get("/market/search", response_model=list[dict[str, Any]])
+def search_market_symbols_endpoint(
+    q: str = Query("", description="Stock symbol or company name search query"),
+    limit: int = Query(25, ge=1, le=50),
+    user: dict[str, Any] = Depends(get_current_user),
+    response: Response = None,
+) -> list[dict[str, Any]]:
+    """Search any NSE, BSE, or global stock symbol or company name (not limited to watchlists)."""
+    if response:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    try:
+        from services.universe import search_market_symbols
+        return search_market_symbols(query=q, user_id=user["id"], limit=limit)
+    except Exception as exc:
+        raise HTTPException(500, f"Market symbol search failed: {exc}") from exc
+
+
 
 @router.post("/scan/run", response_model=ScanResponse)
 @router.post("/signals/scan", response_model=ScanResponse)
@@ -430,6 +448,8 @@ def get_option_strikes_endpoint(
     try:
         from services.paper_service import PaperTradingService
         return PaperTradingService.get_option_strikes(symbol, expiry_date=expiry_date)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(500, f"Failed to fetch option strikes for {symbol}: {exc}") from exc
 
@@ -457,20 +477,37 @@ def get_option_price_endpoint(
 
 @router.get("/market/fno-symbols", response_model=list[dict[str, str]])
 def get_fno_symbols_endpoint() -> list[dict[str, str]]:
-    """Return all available F&O tradeable indices and equity symbols in the user universe."""
+    """Return all available F&O tradeable indices, equity symbols, and MCX commodities."""
     try:
         from services.groww_service import GrowwOptionsService
+        from services.upstox_feed import UpstoxPublicFeed
+
         slugs = GrowwOptionsService.get_instance()._SLUG_CACHE
         indices = ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX"]
         result = []
         for idx in indices:
             result.append({"symbol": idx, "type": "INDEX"})
+        for mcx_item in UpstoxPublicFeed.get_instance().get_mcx_catalog():
+            result.append({"symbol": mcx_item["symbol"], "type": "MCX"})
         for sym in sorted(slugs.keys()):
             if sym not in indices and sym not in ("NIFTY50",):
                 result.append({"symbol": sym, "type": "STOCK"})
         return result
     except Exception as exc:
         raise HTTPException(500, f"Failed to fetch F&O symbols: {exc}") from exc
+
+
+@router.get("/market/mcx-spec", response_model=dict[str, Any])
+def get_mcx_spec_endpoint(
+    symbol: str = Query(..., description="MCX Commodity ticker (e.g. CRUDEOIL, GOLD, SILVER, NATURALGAS)"),
+    expiry_date: str | None = Query(None, description="Optional expiry date YYYY-MM-DD"),
+) -> dict[str, Any]:
+    """Return MCX Futures contract metadata, lot multiplier, active expiries, and live LTP."""
+    try:
+        from services.paper_service import PaperTradingService
+        return PaperTradingService.get_mcx_future_spec(symbol, expiry_date=expiry_date)
+    except Exception as exc:
+        raise HTTPException(500, f"Failed to fetch MCX spec for {symbol}: {exc}") from exc
 
 
 @router.get("/paper/summary", response_model=PaperPortfolioSummary)

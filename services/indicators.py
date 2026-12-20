@@ -99,42 +99,48 @@ def rb_knox_divergence(
             index=ohlc.index,
         )
 
-    # Vectorized sliding-window evaluation matching [max(0, i - look_back) : i - 1] exactly
     valid_mom = ~np.isnan(mom_arr)
     ob_mask = (rsi_arr >= rsi_ob) & valid_mom
     os_mask = (rsi_arr <= rsi_os) & valid_mom
-
-    win = look_back - 1
-    pad_ninf = np.full(win + 1, -np.inf)
-    pad_pinf = np.full(win + 1, np.inf)
-
-    ob_h = np.concatenate([pad_ninf, np.where(ob_mask & ~np.isnan(high_arr), high_arr, -np.inf)])
-    ob_m = np.concatenate([pad_ninf, np.where(ob_mask, mom_arr, -np.inf)])
-    os_l = np.concatenate([pad_pinf, np.where(os_mask & ~np.isnan(low_arr), low_arr, np.inf)])
-    os_m = np.concatenate([pad_pinf, np.where(os_mask, mom_arr, np.inf)])
-
-    past_ob_high = sliding_window_view(ob_h[:-1], win).max(axis=1)[:n]
-    past_ob_mom = sliding_window_view(ob_m[:-1], win).max(axis=1)[:n]
-    past_os_low = sliding_window_view(os_l[:-1], win).min(axis=1)[:n]
-    past_os_mom = sliding_window_view(os_m[:-1], win).min(axis=1)[:n]
 
     h_pad = np.concatenate([np.full(mom_period, -np.inf), np.where(np.isnan(high_arr), -np.inf, high_arr)])
     l_pad = np.concatenate([np.full(mom_period, np.inf), np.where(np.isnan(low_arr), np.inf, low_arr)])
     recent_high_max = sliding_window_view(h_pad[:-1], mom_period).max(axis=1)[:n]
     recent_low_min = sliding_window_view(l_pad[:-1], mom_period).min(axis=1)[:n]
 
-    sell_signal[start_idx:] = (
-        (high_arr[start_idx:] > past_ob_high[start_idx:])
-        & (mom_arr[start_idx:] < past_ob_mom[start_idx:])
-        & (high_arr[start_idx:] >= recent_high_max[start_idx:])
-        & np.isfinite(past_ob_high[start_idx:])
-    )
-    buy_signal[start_idx:] = (
-        (low_arr[start_idx:] < past_os_low[start_idx:])
-        & (mom_arr[start_idx:] > past_os_mom[start_idx:])
-        & (low_arr[start_idx:] <= recent_low_min[start_idx:])
-        & np.isfinite(past_os_low[start_idx:])
-    )
+    for i in range(start_idx, n):
+        if not valid_mom[i]:
+            continue
+        w_start = max(0, i - look_back)
+        hi = high_arr[i]
+        lo = low_arr[i]
+        mi = mom_arr[i]
+
+        # Bearish Divergence: new high since overbought bar j with lower momentum than that same bar j
+        if not np.isnan(hi) and hi >= recent_high_max[i]:
+            running_max = hi
+            for j in range(i - 1, w_start - 1, -1):
+                hj = high_arr[j]
+                if not np.isnan(hj) and hj >= running_max:
+                    running_max = hj
+                    if hj > hi:
+                        break
+                if j <= i - 2 and ob_mask[j] and hi > hj and mi < mom_arr[j]:
+                    sell_signal[i] = True
+                    break
+
+        # Bullish Divergence: new low since oversold bar j with higher momentum than that same bar j
+        if not np.isnan(lo) and lo <= recent_low_min[i]:
+            running_min = lo
+            for j in range(i - 1, w_start - 1, -1):
+                lj = low_arr[j]
+                if not np.isnan(lj) and lj <= running_min:
+                    running_min = lj
+                    if lj < lo:
+                        break
+                if j <= i - 2 and os_mask[j] and lo < lj and mi > mom_arr[j]:
+                    buy_signal[i] = True
+                    break
 
     return pd.DataFrame(
         {

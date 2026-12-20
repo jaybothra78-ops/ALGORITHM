@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 from fastapi import FastAPI, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -62,6 +63,17 @@ app = FastAPI(
     version="2.0.0",
     lifespan=lifespan,
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+
+@app.middleware("http")
+async def _static_cache_headers(request: Request, call_next) -> Response:
+    """Cache versioned static assets and icons while keeping HTML routes fresh."""
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/static/") and ("v=" in request.url.query or path.startswith("/static/icons/")):
+        response.headers.setdefault("Cache-Control", "public, max-age=3600")
+    return response
 
 
 _FAVICON_SVG = (

@@ -1,5 +1,5 @@
 /* STRATLAB Progressive Web App Service Worker (Android & iOS) */
-const CACHE_NAME = 'stratlab-shell-v1';
+const CACHE_NAME = 'stratlab-shell-v3';
 const APP_SHELL_URLS = [
   '/manifest.webmanifest',
   '/static/icons/icon-192.png',
@@ -14,6 +14,7 @@ const API_PREFIXES = [
   '/scan/',
   '/watchlist/',
   '/universe/',
+  '/market/',
   '/news/',
   '/paper/',
   '/backtest/',

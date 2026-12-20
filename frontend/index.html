@@ -50,7 +50,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0f19'/%3E%3Cpath d='M16 42L27 28L36 35L48 18' stroke='%2322c55e' stroke-width='5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3Ccircle cx='48' cy='18' r='4' fill='%2322c55e'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=128.0">
+  <link rel="stylesheet" href="/static/style.css?v=135.0">
 
 </head>
 
@@ -643,9 +643,10 @@
                 </div>
               </div>
 
-              <!-- Cash | Options Underlined Tabs -->
+              <!-- Cash | MCX Fut | Options Underlined Tabs -->
               <div class="instrument-pill-group kite-mode-tabs">
                 <button type="button" id="btn-inst-equity" class="inst-pill active">Cash</button>
+                <button type="button" id="btn-inst-future" class="inst-pill">MCX Fut</button>
                 <button type="button" id="btn-inst-option" class="inst-pill">Options</button>
               </div>
             </div>
@@ -661,7 +662,38 @@
               <div class="form-group field-symbol kite-field-box">
                 <label for="paper-stock-input">Symbol</label>
                 <div class="stock-input-wrapper">
-                  <input type="text" id="paper-stock-input" placeholder="e.g. RELIANCE, NIFTY, INFY" autocomplete="off">
+                  <input type="text" id="paper-stock-input" placeholder="Search stocks, NIFTY, CRUDEOIL, GOLD, SILVER…" autocomplete="off">
+                </div>
+                <div id="mcx-paper-quick-bar" class="mcx-paper-quick-bar" style="display: none;">
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="CRUDEOIL">Crude Oil</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="CRUDEOILM">Crude Mini</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="GOLD">Gold</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="GOLDM">Gold Mini</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="GOLDTEN">Gold 10g</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="SILVER">Silver</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="SILVERM">Silver Mini</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="NATURALGAS">Nat Gas</button>
+                </div>
+              </div>
+
+              <!-- MCX Futures Controls (Shown ONLY in MCX Fut Mode) -->
+              <div id="futures-control-panel" class="options-params-bar kite-options-box" style="display: none;">
+                <div class="fut-contract-bar">
+                  <span id="paper-fut-contract-badge" class="inline-oc-selected-badge">CRUDEOIL FUT</span>
+                  <select id="paper-fut-expiry-select" class="fut-expiry-select"></select>
+                </div>
+                <div class="form-group field-contracts kite-field-box">
+                  <div class="label-with-action">
+                    <label for="paper-fut-contracts-input">Lots (Contracts)</label>
+                    <span id="paper-fut-lot-badge" class="lot-size-badge">Lot: 100 · Margin 5%</span>
+                  </div>
+                  <input type="number" id="paper-fut-contracts-input" value="1" min="1" step="1">
+                  <div class="qty-quick-btns kite-micro-chips" id="fut-lots-quick-btns">
+                    <button type="button" class="btn-qty-chip" data-lots="1">1L</button>
+                    <button type="button" class="btn-qty-chip" data-lots="2">2L</button>
+                    <button type="button" class="btn-qty-chip" data-lots="5">5L</button>
+                    <button type="button" class="btn-qty-chip" data-lots="10">10L</button>
+                  </div>
                 </div>
               </div>
 
@@ -811,7 +843,7 @@
               <!-- Kite Bottom Action Bar (Amount + Avail. + Full-Width BUY/SELL Pill) -->
               <div class="kite-sheet-footer">
                 <div class="kite-margin-bar">
-                  <span>Amount <strong id="paper-est-capital">₹0.00</strong></span>
+                  <span>Amount <strong id="paper-est-capital">₹0.00</strong> <small id="paper-notional-note" class="kite-notional-note"></small></span>
                   <span>Avail. <strong id="kite-avail-cash">₹10,00,000.00</strong></span>
                 </div>
                 <div id="btn-paper-execute" class="btn-execute-order kite-cta-btn kite-swipe-track is-buy" role="slider" aria-label="Swipe to place order" tabindex="0">
@@ -1302,6 +1334,10 @@
               <button id="btn-mcx-tf-3h" class="pill" onclick="App.MCX.selectChartTimeframe('3h')">3h</button>
             </div>
 
+            <button id="btn-mcx-paper-trade" type="button" class="btn-primary mcx-paper-trade-btn" onclick="App.MCX.openPaperTrade()" title="Place MCX / F&amp;O paper trade for active symbol">
+              <span>📝 Trade</span>
+            </button>
+
             <button id="btn-mcx-tools" type="button" class="btn-subtle mcx-tools-btn" onclick="App.MCX.toggleTools()" title="Chart options &amp; indicator settings" aria-label="Chart Options">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
               <span class="mcx-tools-btn-lbl">Options</span>
@@ -1327,11 +1363,6 @@
           </div>
 
           <div class="mcx-tools-grid">
-            <button id="btn-mcx-zerodha" type="button" class="btn-subtle btn-xs mcx-tool-tile" onclick="if(window.App&&App.MCX&&App.MCX.connectZerodha){App.MCX.connectZerodha();}else{window.open('https://kite.zerodha.com/connect/login?api_key=cngpaqcoo7jn60hw&v=3','_blank');}">
-              <span>🔗</span>
-              <span id="mcx-zerodha-status">Zerodha</span>
-            </button>
-
             <button id="btn-mcx-knox-settings" type="button" class="btn-subtle btn-xs mcx-tool-tile" onclick="App.MCX.toggleKnoxSettings()" title="Indicator settings">
               <span>🎛️</span>
               <span id="mcx-knox-settings-label">Settings (200 · 14 · 20)</span>
@@ -1342,7 +1373,7 @@
               <span id="mcx-sound-text">Sound: ON</span>
             </button>
 
-            <button id="btn-mcx-autofetch" type="button" class="btn-subtle btn-xs mcx-tool-tile mcx-autofetch-btn" onclick="App.MCX.toggleAutoFetch()">⚡ Auto-Fetch: ON (4s)</button>
+            <button id="btn-mcx-autofetch" type="button" class="btn-subtle btn-xs mcx-tool-tile mcx-autofetch-btn" onclick="App.MCX.toggleAutoFetch()">⚡ Auto-Fetch: ON (8s)</button>
           </div>
 
           <!-- Indicator Settings Strip -->
@@ -1388,14 +1419,8 @@
           <div id="mcx-tv-widget-host" class="mcx-tv-host"></div>
         </div>
 
-        <!-- Mode 2: Zerodha Live F&O Chart -->
+        <!-- Mode 2: Live F&O / MCX Chart -->
         <div id="mcx-knox-chart-wrapper" style="display: block;">
-          <!-- Source notice banner when Zerodha daily session is not active -->
-          <div id="mcx-knox-source-banner" class="mcx-source-banner" style="display: none;">
-            <span id="mcx-knox-source-banner-text">⚠️ Zerodha session inactive — fallback feed active.</span>
-            <button type="button" class="btn-subtle btn-xs mcx-banner-connect-btn" onclick="App.MCX.connectZerodha()">🔗 Connect Zerodha</button>
-          </div>
-
           <!-- Real F&O Interactive Chart Container -->
           <div id="mcx-chart-container" class="mcx-chart-host">
             <div id="mcx-chart-loading" class="mcx-chart-loading">
@@ -1853,9 +1878,9 @@
     </button>
   </nav>
 
-  <!-- TradingView Lightweight Charts Library -->
-  <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
-  <script src="/static/app.js?v=133.0"></script>
+  <!-- TradingView Lightweight Charts Library (local vendor bundle + CDN fallback in app.js) -->
+  <script src="/static/vendor/lightweight-charts.standalone.production.js?v=4.1.3"></script>
+  <script src="/static/app.js?v=150.0"></script>
 
 </body>
 

@@ -96,14 +96,58 @@ App.Utils = {
     return `${sign}${Number(val).toFixed(2)}%`;
   },
 
+  _MCX_SYMBOLS: new Set([
+    'CRUDEOIL', 'CRUDEOILM', 'GOLD', 'GOLDM', 'GOLDTEN',
+    'SILVER', 'SILVERM', 'SILVERMIC', 'NATURALGAS', 'NATGASMINI',
+    'COPPER', 'ZINC', 'ZINCMINI', 'ALUMINIUM', 'ALUMINI',
+    'LEAD', 'LEADMINI', 'NICKEL',
+  ]),
+
+  isMcxSymbol(symbol) {
+    const raw = String(symbol || '').trim().toUpperCase();
+    if (!raw) return false;
+    if (raw.startsWith('MCX:')) return true;
+    const clean = raw.replace(/1!$/, '').replace(/\s+FUT.*$/, '').trim();
+    return this._MCX_SYMBOLS.has(clean);
+  },
+
   tvSymbol(symbol) {
     const raw = String(symbol || '').trim().toUpperCase();
     if (!raw) return '';
+    if (this.isMcxSymbol(raw)) {
+      const clean = raw.replace(/^MCX:/, '').replace(/1!$/, '').replace(/\s+FUT.*$/, '').trim();
+      return `MCX:${clean}1!`;
+    }
     return raw.startsWith('BSE:') || raw.startsWith('NSE:') ? raw : `NSE:${raw}`;
   },
 
   screenerSymbol(symbol) {
-    return String(symbol || '').trim().toUpperCase().replace(/^(?:NSE:|BSE:)/, '');
+    return String(symbol || '').trim().toUpperCase().replace(/^(?:NSE:|BSE:|MCX:)/, '');
+  },
+
+  cleanMarketSymbol(symbol) {
+    let s = String(symbol || '').trim().toUpperCase();
+    if (!s) return '';
+    let isBse = s.startsWith('BSE:');
+    s = s.replace(/^(?:NSE:|BSE:|MCX:)/, '').trim();
+    if (s.endsWith('.BO')) {
+      isBse = true;
+      s = s.slice(0, -3).trim();
+    } else if (s.endsWith('.NS')) {
+      s = s.slice(0, -3).trim();
+    }
+    s = s.replace(/1!$/, '').replace(/\s+FUT.*$/, '').replace(/(?:-EQ|-BE)$/, '').trim();
+    return (isBse && s) ? `BSE:${s}` : s;
+  },
+
+  escapeHtml(text) {
+    if (!text) return '';
+    return String(text)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
   },
 
   showStatus(elementId, msg, type = 'success', timeoutMs = 4500) {
@@ -139,6 +183,7 @@ App.Utils = {
     }
 
     const urls = [
+      '/static/vendor/lightweight-charts.standalone.production.js?v=4.1.3',
       'https://cdn.jsdelivr.net/npm/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js',
       'https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.1.3/lightweight-charts.standalone.production.js',
       'https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js',
@@ -1478,12 +1523,25 @@ App.Paper = {
       }
     });
 
-    // Instrument Switches (Equity Cash vs Options F&O)
+    // Instrument Switches (Equity Cash vs MCX Futures vs Options F&O)
     const btnEq = document.querySelector('#btn-inst-equity');
+    const btnFut = document.querySelector('#btn-inst-future');
     const btnOpt = document.querySelector('#btn-inst-option');
 
     if (btnEq) btnEq.addEventListener('click', () => this.switchInstrument('EQUITY'));
+    if (btnFut) btnFut.addEventListener('click', () => this.switchInstrument('FUTURE'));
     if (btnOpt) btnOpt.addEventListener('click', () => this.switchInstrument('OPTION'));
+
+    document.querySelectorAll('#mcx-paper-quick-bar .mcx-quick-sym-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        const sym = chip.dataset.sym;
+        if (!sym) return;
+        if (App.State.paperInstrument === 'EQUITY') {
+          App.State.paperInstrument = 'FUTURE';
+        }
+        this.selectStockSymbol(sym, { forceSame: true });
+      });
+    });
 
     // Option Type Switches (CE vs PE)
     const btnCe = document.querySelector('#btn-opt-type-ce');
@@ -1541,45 +1599,31 @@ App.Paper = {
       });
     }
 
-    // Ticker Input Auto-Detect (Debounced input + Enter + change)
+    // Ticker Input Auto-Detect (Debounced input + Enter + change for ANY market symbol)
     const stockInput = document.querySelector('#paper-stock-input');
     if (stockInput) {
       let stockInputTimeout = null;
-      let _lastSymbol = null;
-      const handleStockChange = () => {
-        const sym = stockInput.value.trim().toUpperCase();
-        if (sym && sym.length >= 2 && sym !== _lastSymbol) {
-          _lastSymbol = sym;
-          const titleEl = document.querySelector('#kite-sheet-symbol-title');
-          if (titleEl) titleEl.textContent = sym;
-          const sIn = document.querySelector('#paper-strike-input');
-          if (sIn) sIn.value = '';
-          const pIn = document.querySelector('#paper-price-input');
-          if (pIn) pIn.value = '';
-          const sbLink = document.querySelector('#link-sensibull-chain');
-          if (sbLink) sbLink.href = `https://web.sensibull.com/option-chain?tradingsymbol=${encodeURIComponent(sym)}`;
-
-          if (App.State.paperInstrument === 'OPTION') {
-            this.fetchOptionStrikes(sym);
-          } else {
-            this.fetchLivePriceOrPremium();
-          }
+      const onInputCommit = (forceSame = false) => {
+        const sym = App.Utils.cleanMarketSymbol(stockInput.value);
+        if (sym && sym.length >= 2) {
+          this.selectStockSymbol(sym, { forceSame });
         }
       };
 
       stockInput.addEventListener('input', () => {
         clearTimeout(stockInputTimeout);
-        stockInputTimeout = setTimeout(handleStockChange, 600);
+        stockInputTimeout = setTimeout(() => onInputCommit(false), 600);
       });
       stockInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           clearTimeout(stockInputTimeout);
-          handleStockChange();
+          const sym = App.Utils.cleanMarketSymbol(stockInput.value);
+          if (sym) this.selectStockSymbol(sym, { forceSame: true });
         }
       });
       stockInput.addEventListener('change', () => {
         clearTimeout(stockInputTimeout);
-        handleStockChange();
+        onInputCommit(false);
       });
     }
 
@@ -1626,10 +1670,27 @@ App.Paper = {
     // Quantity / Contract Inputs
     const qtyInput = document.querySelector('#paper-qty-input');
     const lotsInput = document.querySelector('#paper-contracts-input');
+    const futLotsInput = document.querySelector('#paper-fut-contracts-input');
+    const futExpSelect = document.querySelector('#paper-fut-expiry-select');
     const priceInput = document.querySelector('#paper-price-input');
 
     if (qtyInput) qtyInput.addEventListener('input', () => this.updateEstimatedCapital());
     if (lotsInput) lotsInput.addEventListener('input', () => this.updateEstimatedCapital());
+    if (futLotsInput) futLotsInput.addEventListener('input', () => this.updateEstimatedCapital());
+    document.querySelectorAll('#fut-lots-quick-btns .btn-qty-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (futLotsInput) futLotsInput.value = btn.dataset.lots;
+        this.updateEstimatedCapital();
+      });
+    });
+    if (futExpSelect) {
+      futExpSelect.addEventListener('change', () => {
+        const sym = (document.querySelector('#paper-stock-input')?.value || '').trim().toUpperCase();
+        if (sym && App.State.paperInstrument === 'FUTURE') {
+          this.fetchFuturesSpec(sym, futExpSelect.value);
+        }
+      });
+    }
     if (priceInput) priceInput.addEventListener('input', () => this.updateEstimatedCapital());
 
     // Quick Chips Listeners
@@ -1778,17 +1839,78 @@ App.Paper = {
     });
   },
 
-  openOrderSheet(symbol) {
+  selectStockSymbol(symbol, { preservePrice = false, triggerFetch = true, forceSame = false } = {}) {
+    const sym = App.Utils.cleanMarketSymbol(symbol);
+    const stockIn = document.querySelector('#paper-stock-input');
+    if (stockIn && sym && stockIn.value.trim().toUpperCase() !== sym) {
+      stockIn.value = sym;
+    }
+
+    const titleEl = document.querySelector('#kite-sheet-symbol-title');
+    if (titleEl) titleEl.textContent = sym || 'New Order';
+    const subEl = document.querySelector('#kite-sheet-ltp-sub');
+
+    if (!sym) {
+      this._activePaperSymbol = '';
+      if (subEl) subEl.textContent = 'NSE / BSE / MCX / NFO';
+      return;
+    }
+
+    const isMcx = App.Utils.isMcxSymbol(sym);
+    if (isMcx && App.State.paperInstrument === 'EQUITY') {
+      // MCX commodities do not trade in NSE Cash; route cleanly to MCX Futures
+      App.State.paperInstrument = 'FUTURE';
+    }
+
+    document.querySelectorAll('#mcx-paper-quick-bar .mcx-quick-sym-chip').forEach(c => {
+      c.classList.toggle('active', c.dataset.sym === sym);
+    });
+
+    const changed = sym !== this._activePaperSymbol;
+    if (!changed && !forceSame && App.State.paperInstrument !== 'FUTURE') {
+      return;
+    }
+    this._activePaperSymbol = sym;
+
+    if (!preservePrice) {
+      const sIn = document.querySelector('#paper-strike-input');
+      if (sIn) sIn.value = '';
+      const pIn = document.querySelector('#paper-price-input');
+      if (pIn) pIn.value = '';
+      this.updateEstimatedCapital();
+    }
+
+    const sbLink = document.querySelector('#link-sensibull-chain');
+    if (sbLink) sbLink.href = `https://web.sensibull.com/option-chain?tradingsymbol=${encodeURIComponent(sym)}`;
+
+    if (subEl && triggerFetch) {
+      subEl.textContent = isMcx ? 'Fetching MCX live quote…' : 'Fetching quote…';
+    }
+
+    if (App.State.paperInstrument === 'FUTURE') {
+      this._syncInstrumentTabsUI('FUTURE');
+      if (triggerFetch) this.fetchFuturesSpec(sym);
+      return;
+    }
+
+    this._syncInstrumentTabsUI(App.State.paperInstrument || 'EQUITY');
+    if (!triggerFetch) return;
+    if (App.State.paperInstrument === 'OPTION') {
+      this.fetchOptionStrikes(sym);
+    } else {
+      this.fetchLivePriceOrPremium();
+    }
+  },
+
+  openOrderSheet(symbol, options = {}) {
     const sheet = document.querySelector('#paper-order-sheet');
     if (sheet) sheet.classList.add('kite-sheet-open');
     if (symbol) {
-      const stockIn = document.querySelector('#paper-stock-input');
-      if (stockIn) {
-        stockIn.value = String(symbol).trim().toUpperCase();
-        stockIn.dispatchEvent(new Event('change'));
-      }
-      const titleEl = document.querySelector('#kite-sheet-symbol-title');
-      if (titleEl) titleEl.textContent = String(symbol).trim().toUpperCase();
+      this.selectStockSymbol(symbol, {
+        preservePrice: Boolean(options.preservePrice),
+        triggerFetch: options.triggerFetch !== false,
+        forceSame: Boolean(options.forceSame),
+      });
     }
   },
 
@@ -1859,47 +1981,80 @@ App.Paper = {
     }
   },
 
-  switchInstrument(inst) {
-    App.State.paperInstrument = inst;
+  _syncInstrumentTabsUI(inst) {
     const isOpt = inst === 'OPTION';
+    const isFut = inst === 'FUTURE';
 
     const btnEq = document.querySelector('#btn-inst-equity');
+    const btnFut = document.querySelector('#btn-inst-future');
     const btnOpt = document.querySelector('#btn-inst-option');
     const optPanel = document.querySelector('#options-control-panel');
+    const futPanel = document.querySelector('#futures-control-panel');
+    const mcxQuick = document.querySelector('#mcx-paper-quick-bar');
     const greeksRibbon = document.querySelector('#options-greeks-ribbon');
     const eqQtyGroup = document.querySelector('#form-group-equity-qty');
     const fetchBtn = document.querySelector('#btn-paper-fetch-ltp');
     const labelPrice = document.querySelector('#label-entry-price');
+    const titleEl = document.querySelector('#kite-sheet-symbol-title');
+    const activeSym = App.Utils.cleanMarketSymbol(document.querySelector('#paper-stock-input')?.value || '');
+    if (titleEl && activeSym) {
+      titleEl.textContent = isFut ? `${activeSym} FUT` : activeSym;
+    }
+
+    if (btnEq) btnEq.classList.toggle('active', inst === 'EQUITY');
+    if (btnFut) btnFut.classList.toggle('active', isFut);
+    if (btnOpt) btnOpt.classList.toggle('active', isOpt);
+    if (optPanel) optPanel.style.setProperty('display', isOpt ? 'flex' : 'none', 'important');
+    if (futPanel) futPanel.style.setProperty('display', isFut ? 'flex' : 'none', 'important');
+    if (mcxQuick) mcxQuick.style.display = (isFut || isOpt) ? 'flex' : 'none';
+    if (greeksRibbon) greeksRibbon.style.setProperty('display', 'none', 'important');
+    if (eqQtyGroup) eqQtyGroup.style.setProperty('display', (!isOpt && !isFut) ? 'flex' : 'none', 'important');
+    if (fetchBtn) fetchBtn.textContent = 'Live';
+    if (labelPrice) labelPrice.textContent = isOpt ? 'Premium (₹)' : (isFut ? 'Futures Price (₹)' : 'Price (₹)');
+    this.updateQuickChips(inst);
+  },
+
+  switchInstrument(inst, options = {}) {
+    App.State.paperInstrument = inst;
+    const isOpt = inst === 'OPTION';
+    const isFut = inst === 'FUTURE';
+    this._syncInstrumentTabsUI(inst);
+
+    const stockInput = document.querySelector('#paper-stock-input');
+    let sym = App.Utils.cleanMarketSymbol(stockInput ? stockInput.value : '');
 
     if (isOpt) {
-      if (btnOpt) btnOpt.classList.add('active');
-      if (btnEq) btnEq.classList.remove('active');
-      if (optPanel) optPanel.style.setProperty('display', 'flex', 'important');
-      if (greeksRibbon) greeksRibbon.style.setProperty('display', 'none', 'important');
-      if (eqQtyGroup) eqQtyGroup.style.setProperty('display', 'none', 'important');
-      if (fetchBtn) fetchBtn.textContent = 'Live';
-      if (labelPrice) labelPrice.textContent = 'Premium (₹)';
-      this.updateQuickChips('OPTION');
-
-      let sym = (document.querySelector('#paper-stock-input').value || '').trim().toUpperCase();
       if (!sym) {
         sym = 'NIFTY';
-        const stIn = document.querySelector('#paper-stock-input');
-        if (stIn) stIn.value = 'NIFTY';
+        if (stockInput) stockInput.value = 'NIFTY';
       }
-      this.fetchOptionStrikes(sym);
+      if (!options.skipFetch) {
+        this.fetchOptionStrikes(sym);
+      }
+    } else if (isFut) {
+      if (!sym || !App.Utils.isMcxSymbol(sym)) {
+        sym = 'CRUDEOIL';
+        if (stockInput) stockInput.value = 'CRUDEOIL';
+      }
+      this._activePaperSymbol = sym;
+      document.querySelectorAll('#mcx-paper-quick-bar .mcx-quick-sym-chip').forEach(c => {
+        c.classList.toggle('active', c.dataset.sym === sym);
+      });
+      if (!options.preservePrice) {
+        const pIn = document.querySelector('#paper-price-input');
+        if (pIn) pIn.value = '';
+      }
+      if (!options.skipFetch) {
+        this.fetchFuturesSpec(sym);
+      }
     } else {
-      if (btnEq) btnEq.classList.add('active');
-      if (btnOpt) btnOpt.classList.remove('active');
-      if (optPanel) optPanel.style.setProperty('display', 'none', 'important');
-      if (greeksRibbon) greeksRibbon.style.setProperty('display', 'none', 'important');
-      if (eqQtyGroup) eqQtyGroup.style.setProperty('display', 'flex', 'important');
-      if (fetchBtn) fetchBtn.textContent = 'Live';
-      if (labelPrice) labelPrice.textContent = 'Price (₹)';
-      this.updateQuickChips('EQUITY');
-      const pIn = document.querySelector('#paper-price-input');
-      if (pIn) pIn.value = '';
-      this.fetchLivePriceOrPremium();
+      if (!options.preservePrice) {
+        const pIn = document.querySelector('#paper-price-input');
+        if (pIn) pIn.value = '';
+      }
+      if (!options.skipFetch) {
+        this.fetchLivePriceOrPremium();
+      }
     }
 
     this.updateEstimatedCapital();
@@ -2010,9 +2165,12 @@ App.Paper = {
   },
 
   updateEstimatedCapital() {
-    const isOpt = App.State.paperInstrument === 'OPTION';
+    const inst = App.State.paperInstrument;
+    const isOpt = inst === 'OPTION';
+    const isFut = inst === 'FUTURE';
     const price = parseFloat(document.querySelector('#paper-price-input').value || 0);
     const estEl = document.querySelector('#paper-est-capital');
+    const noteEl = document.querySelector('#paper-notional-note');
     if (!estEl) return;
 
     if (isOpt) {
@@ -2020,10 +2178,19 @@ App.Paper = {
       const lotSize = App.State.paperLotSize || 100;
       const est = lots * lotSize * price;
       estEl.textContent = App.Utils.money(est);
+      if (noteEl) noteEl.textContent = `(${lots * lotSize} units)`;
+    } else if (isFut) {
+      const lots = parseInt(document.querySelector('#paper-fut-contracts-input')?.value || 1, 10);
+      const lotSize = App.State.paperLotSize || 1;
+      const notional = lots * lotSize * price;
+      const margin = notional * 0.05;
+      estEl.textContent = App.Utils.money(margin);
+      if (noteEl) noteEl.textContent = `(5% Margin · Notional ${App.Utils.money(notional)})`;
     } else {
       const qty = parseInt(document.querySelector('#paper-qty-input').value || 0, 10);
       const est = qty * price;
       estEl.textContent = App.Utils.money(est);
+      if (noteEl) noteEl.textContent = '';
     }
   },
 
@@ -2378,15 +2545,105 @@ App.Paper = {
     };
   },
 
-  async fetchOptionStrikes(sym, selectedExpiry = null) {
+  _clearInlineOptionChain(sym) {
+    this._lastStrikesData = null;
+    const tbody = document.querySelector('#inline-oc-tbody');
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="5" style="padding:18px;opacity:0.75;text-align:center;">No F&amp;O options available for ${sym}</td></tr>`;
+    }
+    const pills = document.querySelector('#inline-oc-expiry-pills');
+    if (pills) pills.innerHTML = '';
+    const selBadge = document.querySelector('#inline-oc-selected-badge');
+    if (selBadge) selBadge.textContent = 'No Options';
+    const spotEl = document.querySelector('#inline-oc-spot');
+    if (spotEl) spotEl.textContent = 'Spot —';
+    ['#inline-oc-stat-atm', '#inline-oc-stat-lot', '#inline-oc-stat-dte', '#inline-oc-stat-spot'].forEach(sel => {
+      const el = document.querySelector(sel);
+      if (el) el.textContent = '—';
+    });
+    const sIn = document.querySelector('#paper-strike-input');
+    if (sIn) sIn.value = '';
+    const pIn = document.querySelector('#paper-price-input');
+    if (pIn) pIn.value = '';
+    this.updateEstimatedCapital();
+  },
+
+  _futSpecReqId: 0,
+  _optStrikesReqId: 0,
+
+  async fetchFuturesSpec(sym, selectedExpiry = null) {
+    const reqId = ++this._futSpecReqId;
+    const clean = App.Utils.cleanMarketSymbol(sym) || 'CRUDEOIL';
+    if (!selectedExpiry) {
+      const contractBadge = document.querySelector('#paper-fut-contract-badge');
+      if (contractBadge) contractBadge.textContent = `${clean} FUT …`;
+    }
     try {
       const url = selectedExpiry
-        ? `/market/option-strikes?symbol=${encodeURIComponent(sym)}&expiry_date=${encodeURIComponent(selectedExpiry)}`
-        : `/market/option-strikes?symbol=${encodeURIComponent(sym)}`;
+        ? `/market/mcx-spec?symbol=${encodeURIComponent(clean)}&expiry_date=${encodeURIComponent(selectedExpiry)}`
+        : `/market/mcx-spec?symbol=${encodeURIComponent(clean)}`;
 
       const res = await fetch(url);
-      if (!res.ok) return;
+      if (reqId !== this._futSpecReqId) return;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      if (reqId !== this._futSpecReqId) return;
+      this._lastFuturesSpec = data;
+      App.State.paperLotSize = Number(data.lot_size || 1);
+
+      const contractBadge = document.querySelector('#paper-fut-contract-badge');
+      const lotBadge = document.querySelector('#paper-fut-lot-badge');
+      const expSelect = document.querySelector('#paper-fut-expiry-select');
+      const titleEl = document.querySelector('#kite-sheet-symbol-title');
+      const subEl = document.querySelector('#kite-sheet-ltp-sub');
+
+      if (contractBadge) contractBadge.textContent = data.trading_symbol || `${clean} FUT`;
+      if (lotBadge) lotBadge.textContent = `Lot: ${data.lot_size} · Margin 5%`;
+      if (titleEl) titleEl.textContent = `${data.symbol} FUT`;
+      if (expSelect && Array.isArray(data.expiries) && data.expiries.length) {
+        const curVal = selectedExpiry || data.expiry_date || expSelect.value;
+        expSelect.innerHTML = data.expiries.map((exp, idx) => `
+          <option value="${exp.date}" ${(curVal === exp.date || (!selectedExpiry && idx === 0)) ? 'selected' : ''}>${exp.label}</option>
+        `).join('');
+      }
+
+      if (data.ltp && data.ltp > 0) {
+        const pIn = document.querySelector('#paper-price-input');
+        if (pIn) pIn.value = Number(data.ltp).toFixed(2);
+        this.updateDefaultTargetAndSl(Number(data.ltp));
+        this.updateEstimatedCapital();
+        if (subEl) subEl.textContent = `${data.source || 'Upstox Live MCX'} · ${App.Utils.money(data.ltp)}`;
+        const chgSign = Number(data.change || 0) >= 0 ? '+' : '';
+        App.Utils.showStatus('#paper-order-status', `⚡ Live ${data.trading_symbol || clean}: ${App.Utils.money(data.ltp)} (${chgSign}${data.change_pct}%)`, 'success');
+      }
+    } catch (err) {
+      App.Utils.showStatus('#paper-order-status', 'MCX contract lookup error: ' + err.message, 'error');
+    }
+  },
+
+  async fetchOptionStrikes(sym, selectedExpiry = null) {
+    const reqId = ++this._optStrikesReqId;
+    const clean = App.Utils.cleanMarketSymbol(sym) || sym;
+    const tbody = document.querySelector('#inline-oc-tbody');
+    if (tbody && !selectedExpiry) {
+      tbody.innerHTML = `<tr><td colspan="5" style="padding:18px;opacity:0.75;text-align:center;">Loading ${clean} option chain…</td></tr>`;
+    }
+    const selBadge = document.querySelector('#inline-oc-selected-badge');
+    if (selBadge && !selectedExpiry) selBadge.textContent = `${clean} …`;
+
+    try {
+      const url = selectedExpiry
+        ? `/market/option-strikes?symbol=${encodeURIComponent(clean)}&expiry_date=${encodeURIComponent(selectedExpiry)}`
+        : `/market/option-strikes?symbol=${encodeURIComponent(clean)}`;
+
+      const res = await fetch(url);
+      if (reqId !== this._optStrikesReqId) return;
+      if (!res.ok) {
+        this._clearInlineOptionChain(clean);
+        return;
+      }
+      const data = await res.json();
+      if (reqId !== this._optStrikesReqId) return;
       this._lastStrikesData = data;
 
       App.State.paperLotSize = data.lot_size;
@@ -2415,6 +2672,16 @@ App.Paper = {
         if (!selectedExpiry || !strikeInput.value || !strikeExists) {
           strikeInput.value = data.atm_strike;
         }
+        const activeStrike = parseFloat(strikeInput.value || data.atm_strike);
+        const activeRow = (data.strikes || []).find(s => Number(s.strike) === activeStrike);
+        const pIn = document.querySelector('#paper-price-input');
+        if (activeRow && pIn) {
+          const prePrem = App.State.paperOptionType === 'PE' ? activeRow.pe_premium : activeRow.ce_premium;
+          if (prePrem > 0) {
+            pIn.value = Number(prePrem).toFixed(2);
+            this.updateEstimatedCapital();
+          }
+        }
       }
 
       // Populate Strike Ladder Quick Select & Inline Option Chain
@@ -2436,7 +2703,9 @@ App.Paper = {
     if (btn) btn.textContent = '⏳ Fetching…';
 
     try {
-      if (isOpt) {
+      if (App.State.paperInstrument === 'FUTURE') {
+        await this.fetchFuturesSpec(sym, document.querySelector('#paper-fut-expiry-select')?.value || null);
+      } else if (isOpt) {
         const optType = App.State.paperOptionType;
         const strikeVal = document.querySelector('#paper-strike-input')?.value;
         const strike = parseFloat(strikeVal) || 0;
@@ -2486,6 +2755,11 @@ App.Paper = {
         if (intrEl) intrEl.textContent = App.Utils.money(data.intrinsic);
         if (timeEl) timeEl.textContent = App.Utils.money(data.time_value);
 
+        const titleEl = document.querySelector('#kite-sheet-symbol-title');
+        if (titleEl) titleEl.textContent = data.symbol || sym;
+        const subEl = document.querySelector('#kite-sheet-ltp-sub');
+        if (subEl) subEl.textContent = `${data.source || 'Live Options'} · ${App.Utils.money(data.premium)}`;
+
         App.Utils.showStatus('#paper-order-status', `⚡ Live ${data.display_symbol} Premium: ${App.Utils.money(data.premium)} (${data.source})`, 'success');
       } else {
         const res = await fetch(`/market/ltp?symbol=${encodeURIComponent(sym)}`);
@@ -2496,14 +2770,20 @@ App.Paper = {
           document.querySelector('#paper-price-input').value = data.ltp.toFixed(2);
           this.updateDefaultTargetAndSl(data.ltp);
           this.updateEstimatedCapital();
-          const changeSign = data.change >= 0 ? '+' : '';
-          App.Utils.showStatus('#paper-order-status', `⚡ Live LTP for ${data.symbol}: ${App.Utils.money(data.ltp)} (${changeSign}${data.change_pct}% · ${data.source})`, 'success');
+          const subEl = document.querySelector('#kite-sheet-ltp-sub');
+          if (subEl) subEl.textContent = `${data.source || 'Market Feed'} · ${App.Utils.money(data.ltp)}`;
+          if (data.source === 'Default Fallback') {
+            App.Utils.showStatus('#paper-order-status', `Live feed unavailable for ${data.symbol}; using ${App.Utils.money(data.ltp)} fallback (you can adjust Price manually).`, 'error');
+          } else {
+            const changeSign = data.change >= 0 ? '+' : '';
+            App.Utils.showStatus('#paper-order-status', `⚡ Live LTP for ${data.symbol}: ${App.Utils.money(data.ltp)} (${changeSign}${data.change_pct}% · ${data.source})`, 'success');
+          }
         }
       }
     } catch (err) {
       App.Utils.showStatus('#paper-order-status', 'Price fetch error: ' + err.message, 'error');
     } finally {
-      if (btn) btn.textContent = isOpt ? '⚡ Fetch Live Premium' : '⚡ Fetch Live Price';
+      if (btn) btn.textContent = 'Live';
     }
   },
 
@@ -2511,9 +2791,10 @@ App.Paper = {
     if (!entryPrice || entryPrice <= 0) return;
     const isBuy = App.State.paperSide === 'BUY';
     const isOpt = App.State.paperInstrument === 'OPTION';
+    const isFut = App.State.paperInstrument === 'FUTURE';
 
-    const targetPct = isOpt ? 0.50 : 0.05;
-    const slPct = isOpt ? 0.30 : 0.02;
+    const targetPct = isOpt ? 0.50 : (isFut ? 0.02 : 0.05);
+    const slPct = isOpt ? 0.30 : (isFut ? 0.01 : 0.02);
 
     const target = isBuy ? entryPrice * (1 + targetPct) : entryPrice * (1 - targetPct);
     const sl = isBuy ? entryPrice * (1 - slPct) : entryPrice * (1 + slPct);
@@ -2525,11 +2806,12 @@ App.Paper = {
   async executeOrder() {
     const sym = (document.querySelector('#paper-stock-input').value || '').trim().toUpperCase();
     if (!sym) {
-      App.Utils.showStatus('#paper-order-status', 'Please enter a valid stock or index symbol', 'error');
+      App.Utils.showStatus('#paper-order-status', 'Please enter a valid stock or commodity symbol', 'error');
       return;
     }
 
     const isOpt = App.State.paperInstrument === 'OPTION';
+    const isFut = App.State.paperInstrument === 'FUTURE';
     const price = parseFloat(document.querySelector('#paper-price-input').value || 0) || null;
     const target = parseFloat(document.querySelector('#paper-target-input').value || 0) || null;
     const sl = parseFloat(document.querySelector('#paper-sl-input').value || 0) || null;
@@ -2554,6 +2836,14 @@ App.Paper = {
       payload.option_type = App.State.paperOptionType;
       payload.strike_price = strike;
       payload.expiry_date = expiry;
+      payload.contracts = lots;
+      payload.lot_size = lotSize;
+      payload.quantity = lots * lotSize;
+    } else if (isFut) {
+      const expiry = document.querySelector('#paper-fut-expiry-select')?.value || '';
+      const lots = parseInt(document.querySelector('#paper-fut-contracts-input')?.value || 1, 10);
+      const lotSize = App.State.paperLotSize || 1;
+      payload.expiry_date = expiry || null;
       payload.contracts = lots;
       payload.lot_size = lotSize;
       payload.quantity = lots * lotSize;
@@ -2739,6 +3029,7 @@ App.Paper = {
       const pnlCls = pos.unrealized_pnl > 0 ? 'positive' : (pos.unrealized_pnl < 0 ? 'negative' : '');
       const sideCls = pos.side.toLowerCase();
       const isOpt = pos.instrument_type === 'OPTION';
+      const isFut = pos.instrument_type === 'FUTURE';
       const optTypeCls = pos.option_type ? (pos.option_type === 'CE' ? 'call' : 'put') : 'equity';
 
       const prevPrice = prevMap[pos.id];
@@ -2752,10 +3043,10 @@ App.Paper = {
       }
       newMap[pos.id] = pos.current_price;
 
-      const qtyText = isOpt
+      const qtyText = (isOpt || isFut)
         ? `Qty. ${pos.quantity} (${pos.contracts || 1}L)`
         : `Qty. ${pos.quantity}`;
-      const typeLabel = isOpt ? (pos.option_type || 'OPT') : 'CNC';
+      const typeLabel = isOpt ? (pos.option_type || 'OPT') : (isFut ? 'FUT' : 'CNC');
       const pnlSign = pos.unrealized_pnl > 0 ? '+' : '';
 
       return `<tr class="kite-row">
@@ -2819,7 +3110,8 @@ App.Paper = {
       const pnlCls = t.pnl_amount > 0 ? 'positive' : (t.pnl_amount < 0 ? 'negative' : '');
       const sideCls = t.side.toLowerCase();
       const isOpt = t.instrument_type === 'OPTION';
-      const typeLabel = isOpt ? (t.option_type || 'OPT') : 'CNC';
+      const isFut = t.instrument_type === 'FUTURE';
+      const typeLabel = isOpt ? (t.option_type || 'OPT') : (isFut ? 'FUT' : 'CNC');
       const exitDate = (t.exit_time || '').split(' ')[0];
       const pnlSign = t.pnl_amount > 0 ? '+' : '';
 
@@ -2899,15 +3191,21 @@ App.Paper = {
     }
   },
 
-  prefillOrder(symbol, price, strategy) {
+  prefillOrder(symbol, price, strategy, instType = null, side = null) {
     App.Router.switchTab('paper');
-    this.switchInstrument('EQUITY');
+    const cleanSym = App.Utils.cleanMarketSymbol(symbol);
+    const resolvedInst = instType || (App.Utils.isMcxSymbol(cleanSym) ? 'FUTURE' : 'EQUITY');
+
+    if (side === 'BUY' || side === 'SELL') {
+      const sideBtn = document.querySelector(side === 'SELL' ? '#btn-order-side-sell' : '#btn-order-side-buy');
+      if (sideBtn) sideBtn.click();
+    }
 
     const stockInput = document.querySelector('#paper-stock-input');
     const priceInput = document.querySelector('#paper-price-input');
     const stratSelect = document.querySelector('#paper-strategy-select');
 
-    if (stockInput) stockInput.value = symbol;
+    if (stockInput) stockInput.value = cleanSym;
     if (priceInput && price > 0) priceInput.value = Number(price).toFixed(2);
     if (stratSelect && strategy) {
       for (let opt of stratSelect.options) {
@@ -2918,10 +3216,10 @@ App.Paper = {
       }
     }
 
+    this.switchInstrument(resolvedInst, { skipFetch: true, preservePrice: Boolean(price && price > 0) });
     this.updateDefaultTargetAndSl(price);
     this.updateEstimatedCapital();
-    this.fetchLivePriceOrPremium();
-    this.openOrderSheet(symbol);
+    this.openOrderSheet(cleanSym, { preservePrice: Boolean(price && price > 0), triggerFetch: true, forceSame: true });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   },
 
@@ -2939,7 +3237,7 @@ App.Paper = {
 
   populateAndShowModifyModal(pos) {
     this.activeModPos = pos;
-    const isOpt = pos.instrument_type === 'OPTION';
+    const isLotBased = pos.instrument_type === 'OPTION' || pos.instrument_type === 'FUTURE';
 
     // Header context
     const symEl = document.querySelector('#mod-pos-symbol');
@@ -2960,7 +3258,7 @@ App.Paper = {
     const lotHint = document.querySelector('#mod-lot-hint');
     const quickChips = document.querySelector('#mod-qty-quick-chips');
 
-    if (isOpt) {
+    if (isLotBased) {
       if (labelQty) labelQty.textContent = 'Number of Lots';
       if (inputQty) inputQty.value = pos.contracts || Math.max(1, Math.round(pos.quantity / (pos.lot_size || 1)));
       if (lotHint) {
@@ -3054,9 +3352,11 @@ App.Paper = {
   updateModCalculations() {
     if (!this.activeModPos) return;
     const pos = this.activeModPos;
-    const isOpt = pos.instrument_type === 'OPTION';
+    const isFut = pos.instrument_type === 'FUTURE';
+    const isLotBased = pos.instrument_type === 'OPTION' || isFut;
     const lotSize = pos.lot_size || 1;
     const entryPrice = pos.entry_price;
+    const marginMult = isFut ? 0.05 : 1.0;
 
     const inputQty = document.querySelector('#mod-input-qty');
     const inputTarget = document.querySelector('#mod-input-target');
@@ -3072,9 +3372,9 @@ App.Paper = {
 
     // 1. Margin impact preview
     const oldQty = pos.quantity;
-    const newQty = isOpt ? qtyVal * lotSize : qtyVal;
+    const newQty = isLotBased ? qtyVal * lotSize : qtyVal;
     const qtyDiff = newQty - oldQty;
-    const costDiff = qtyDiff * entryPrice;
+    const costDiff = qtyDiff * entryPrice * marginMult;
 
     if (capImpactEl) {
       if (qtyDiff > 0) {
@@ -3115,7 +3415,7 @@ App.Paper = {
   async submitModifyOrder() {
     if (!this.activeModPos) return;
     const pos = this.activeModPos;
-    const isOpt = pos.instrument_type === 'OPTION';
+    const isLotBased = pos.instrument_type === 'OPTION' || pos.instrument_type === 'FUTURE';
 
     const inputQty = document.querySelector('#mod-input-qty');
     const inputTarget = document.querySelector('#mod-input-target');
@@ -3141,7 +3441,7 @@ App.Paper = {
       notes: notesVal,
     };
 
-    if (isOpt) {
+    if (isLotBased) {
       payload.contracts = qtyVal;
     } else {
       payload.quantity = qtyVal;
@@ -4139,6 +4439,27 @@ App.Backtester = {
 // 8. Custom Floating Autocomplete Manager
 // =====================================================================
 App.Autocomplete = {
+  _remoteCache: new Map(),
+
+  async searchMarketCatalog(query) {
+    const cleanQ = String(query || '').trim().toUpperCase();
+    if (!cleanQ || cleanQ.length < 2) return [];
+    if (this._remoteCache.has(cleanQ)) {
+      return this._remoteCache.get(cleanQ);
+    }
+    try {
+      const res = await fetch(`/market/search?q=${encodeURIComponent(query.trim())}&limit=25`, { cache: 'no-store' });
+      if (!res.ok) return [];
+      const data = await res.json();
+      const items = Array.isArray(data) ? data : [];
+      if (this._remoteCache.size > 100) this._remoteCache.clear();
+      this._remoteCache.set(cleanQ, items);
+      return items;
+    } catch (_) {
+      return [];
+    }
+  },
+
   initAll() {
     this.attach('#symbol-search', {
       onSelect: (item) => {
@@ -4165,23 +4486,10 @@ App.Autocomplete = {
     });
 
     this.attach('#paper-stock-input', {
+      allowCustomSymbol: true,
+      remoteSearch: (q) => this.searchMarketCatalog(q),
       onSelect: (item) => {
-        const input = document.querySelector('#paper-stock-input');
-        if (input) {
-          input.value = item.symbol;
-          const sIn = document.querySelector('#paper-strike-input');
-          if (sIn) sIn.value = '';
-          const pIn = document.querySelector('#paper-price-input');
-          if (pIn) pIn.value = '';
-          const sbLink = document.querySelector('#link-sensibull-chain');
-          if (sbLink) sbLink.href = `https://web.sensibull.com/option-chain?tradingsymbol=${encodeURIComponent(item.symbol)}`;
-
-          if (App.State.paperInstrument === 'OPTION') {
-            App.Paper.fetchOptionStrikes(item.symbol);
-          } else {
-            App.Paper.fetchLivePriceOrPremium();
-          }
-        }
+        App.Paper.selectStockSymbol(item.symbol, { forceSame: true });
       }
     });
 
@@ -4237,6 +4545,8 @@ App.Autocomplete = {
 
     let activeIndex = -1;
     let currentMatches = [];
+    let remoteTimer = null;
+    let remoteReqId = 0;
 
     const getParentsToElevate = () => {
       return [
@@ -4259,6 +4569,7 @@ App.Autocomplete = {
     };
 
     const closeDropdown = () => {
+      clearTimeout(remoteTimer);
       dropdown.style.display = 'none';
       dropdown.innerHTML = '';
       activeIndex = -1;
@@ -4266,22 +4577,52 @@ App.Autocomplete = {
       getParentsToElevate().forEach(el => el.classList.remove('autocomplete-open'));
     };
 
-    const renderItems = (matches) => {
-      currentMatches = matches;
+    const buildRenderList = (rawMatches, query) => {
+      const list = [...rawMatches];
+      if (options.allowCustomSymbol) {
+        const customSym = App.Utils.cleanMarketSymbol(query);
+        if (customSym && customSym.length >= 2) {
+          const hasExact = list.some(m => (m.symbol || '').toUpperCase() === customSym);
+          if (!hasExact) {
+            list.push({
+              symbol: customSym,
+              name: 'Trade any stock / fetch live market price',
+              membership: ['CUSTOM'],
+              _custom: true,
+            });
+          }
+        }
+      }
+      return list;
+    };
+
+    const renderItems = (matches, query = '') => {
+      const list = buildRenderList(matches, query);
+      currentMatches = list;
       activeIndex = -1;
-      if (!matches.length) {
+      if (!list.length) {
+        if (options.allowCustomSymbol) {
+          closeDropdown();
+          return;
+        }
         dropdown.innerHTML = `<div class="custom-autocomplete-empty">No matching symbols found</div>`;
         dropdown.style.display = 'block';
         getParentsToElevate().forEach(el => el.classList.add('autocomplete-open'));
         return;
       }
 
-      dropdown.innerHTML = matches.slice(0, 30).map((m, idx) => {
+      dropdown.innerHTML = list.slice(0, 30).map((m, idx) => {
         const mem = Array.isArray(m.membership) ? m.membership.join(', ') : (m.membership || '');
+        const symEsc = App.Utils.escapeHtml(m.symbol);
+        const nameEsc = m.name ? App.Utils.escapeHtml(m.name) : '';
+        const memEsc = App.Utils.escapeHtml(mem);
+        const symPart = nameEsc
+          ? `<div style="display:flex;flex-direction:column;gap:1px;min-width:0;"><span class="custom-autocomplete-symbol">${symEsc}</span><span style="font-size:0.7rem;opacity:0.72;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px;">${nameEsc}</span></div>`
+          : `<span class="custom-autocomplete-symbol">${symEsc}</span>`;
         return `
           <div class="custom-autocomplete-item" data-index="${idx}">
-            <span class="custom-autocomplete-symbol">${m.symbol}</span>
-            <span class="custom-autocomplete-meta">${mem}</span>
+            ${symPart}
+            <span class="custom-autocomplete-meta">${memEsc}</span>
           </div>
         `;
       }).join('');
@@ -4315,36 +4656,63 @@ App.Autocomplete = {
       });
     };
 
+    const rankAndMergeMatches = (all, query, filterLocal = true) => {
+      if (!query) return all.slice(0, 25);
+      const qClean = App.Utils.cleanMarketSymbol(query) || query;
+      const items = filterLocal
+        ? all.filter(s => {
+            const sym = (s.symbol || '').toUpperCase();
+            const name = (s.name || '').toUpperCase();
+            const mem = Array.isArray(s.membership) ? s.membership.join(' ').toUpperCase() : '';
+            return sym.includes(qClean) || sym.includes(query) || (name && name.includes(query)) || mem.includes(query);
+          })
+        : [...all];
+      return items.sort((a, b) => {
+        const aSym = (a.symbol || '').toUpperCase();
+        const bSym = (b.symbol || '').toUpperCase();
+        const aExact = aSym === qClean || aSym === query;
+        const bExact = bSym === qClean || bSym === query;
+        if (aExact !== bExact) return aExact ? -1 : 1;
+        const aStarts = aSym.startsWith(qClean) || aSym.startsWith(query);
+        const bStarts = bSym.startsWith(qClean) || bSym.startsWith(query);
+        if (aStarts !== bStarts) return aStarts ? -1 : 1;
+        return aSym.localeCompare(bSym);
+      }).slice(0, 30);
+    };
+
     const doSearch = (val) => {
       const query = (val || '').trim().toUpperCase();
       const all = getSymbols();
-      if (!all.length) {
-        closeDropdown();
-        return;
-      }
+      const localMatches = rankAndMergeMatches(all, query, true);
 
-      let matches = [];
-      if (!query) {
-        matches = all.slice(0, 25);
+      if (all.length || options.allowCustomSymbol || options.remoteSearch) {
+        renderItems(localMatches, val || '');
       } else {
-        matches = all.filter(s => {
-          const sym = (s.symbol || '').toUpperCase();
-          const mem = Array.isArray(s.membership) ? s.membership.join(' ').toUpperCase() : '';
-          return sym.includes(query) || mem.includes(query);
-        }).sort((a, b) => {
-          const aExact = a.symbol.toUpperCase() === query;
-          const bExact = b.symbol.toUpperCase() === query;
-          if (aExact && !bExact) return -1;
-          if (!aExact && bExact) return 1;
-          const aStarts = a.symbol.toUpperCase().startsWith(query);
-          const bStarts = b.symbol.toUpperCase().startsWith(query);
-          if (aStarts && !bStarts) return -1;
-          if (!aStarts && bStarts) return 1;
-          return a.symbol.localeCompare(b.symbol);
-        }).slice(0, 30);
+        closeDropdown();
       }
 
-      renderItems(matches);
+      if (options.remoteSearch && query.length >= 2) {
+        clearTimeout(remoteTimer);
+        const reqId = ++remoteReqId;
+        remoteTimer = setTimeout(async () => {
+          const remoteItems = await options.remoteSearch(val.trim());
+          if (reqId !== remoteReqId || dropdown.style.display === 'none') return;
+          if (!Array.isArray(remoteItems) || !remoteItems.length) return;
+          const bySym = new Map();
+          for (const it of remoteItems) {
+            if (it && it.symbol) bySym.set(it.symbol.toUpperCase(), it);
+          }
+          for (const it of localMatches) {
+            if (it && it.symbol) {
+              const key = it.symbol.toUpperCase();
+              const prev = bySym.get(key);
+              bySym.set(key, prev ? { ...it, name: it.name || prev.name || '' } : it);
+            }
+          }
+          const merged = rankAndMergeMatches(Array.from(bySym.values()), query, false);
+          renderItems(merged, val || '');
+        }, 200);
+      }
     };
 
     input.addEventListener('focus', () => {
@@ -4378,6 +4746,8 @@ App.Autocomplete = {
           const selected = currentMatches[activeIndex];
           input.value = selected.symbol;
           if (options.onSelect) options.onSelect(selected);
+          closeDropdown();
+        } else if (options.allowCustomSymbol) {
           closeDropdown();
         }
       } else if (e.key === 'Escape') {
@@ -5118,6 +5488,9 @@ App.MCX = {
   _alertsInitialized: false,
   _prevPrices: {},
   _chartDataCache: {},
+  _chartAbortCtrl: null,
+  _chartFetching: false,
+  _siblingsWarmed: false,
   _commoditiesData: null,
   _knoxSettings: { bars_back: 200, rsi_period: 14, momentum_period: 20 },
   _zerodhaCheckedAt: 0,
@@ -5202,7 +5575,7 @@ App.MCX = {
     }
 
     this.pollOverview(false);
-    this.checkZerodhaStatus();
+    this._zerodhaAuthed = false;
 
     // Sync mode visibility and render active chart on next frame
     requestAnimationFrame(() => {
@@ -5222,15 +5595,17 @@ App.MCX = {
       }, 2000);
     }
 
-    // Smart 4-second candlestick & Knoxville loop (uses backend TF TTL cache cleanly; live bar updated every 2s via pollOverview)
+    // Balanced 8-second full candlestick & Knoxville sync (live candle updates every 2s via pollOverview)
     if (!this._knoxPollTimer) {
       this._knoxPollTimer = setInterval(() => {
         if (App.State.activeTab === 'mcx' && this._chartMode === 'knox' && this._autoFetchEnabled) {
-          this.renderKnoxChart({ silent: true, force: false });
+          if (!this._chartFetching) {
+            this.renderKnoxChart({ silent: true, force: false });
+          }
         } else if (App.State.activeTab !== 'mcx') {
           this.stopPolling();
         }
-      }, 4000);
+      }, 8000);
     }
   },
 
@@ -5369,13 +5744,32 @@ App.MCX = {
 
     this.updateChartHeader();
     this.renderChart({ force: false });
+    if (this._chartMode === 'knox') {
+      requestAnimationFrame(() => this._resizeChartToContainer(!this._hasRenderedCandles));
+    }
+  },
+
+  _resizeChartToContainer(fit = false) {
+    const container = document.querySelector('#mcx-chart-container');
+    if (!this._chartInstance || !container) return;
+    const w = container.clientWidth;
+    const h = container.clientHeight;
+    if (w > 0) {
+      const opts = { width: w };
+      if (h > 150) opts.height = h;
+      this._chartInstance.applyOptions(opts);
+      if (fit || this._pendingFit) {
+        this._pendingFit = false;
+        this._chartInstance.timeScale().fitContent();
+      }
+    }
   },
 
   toggleAutoFetch() {
     this._autoFetchEnabled = !this._autoFetchEnabled;
     const btn = document.querySelector('#btn-mcx-autofetch');
     if (btn) {
-      btn.textContent = this._autoFetchEnabled ? '⚡ Auto-Fetch: ON (4s)' : '⏸ Auto-Fetch: PAUSED';
+      btn.textContent = this._autoFetchEnabled ? '⚡ Auto-Fetch: ON (8s)' : '⏸ Auto-Fetch: PAUSED';
       btn.style.borderColor = '';
       btn.style.color = '';
       btn.classList.toggle('is-paused', !this._autoFetchEnabled);
@@ -5438,7 +5832,7 @@ App.MCX = {
 
     this.syncSelectionUI();
     this.updateChartHeader();
-    this.renderChart({ force: true });
+    this.renderChart({ force: false });
   },
 
   async checkZerodhaStatus(force = false) {
@@ -5502,12 +5896,90 @@ App.MCX = {
     if (text) text.textContent = this._soundEnabled ? 'Sound: ON' : 'Sound: MUTED';
   },
 
+  _audioCtx: null,
+  _audioUnlocked: false,
+  _globalAlertTimer: null,
+  _toastHideTimer: null,
+
+  unlockAudio() {
+    if (this._audioUnlocked && this._audioCtx && this._audioCtx.state === 'running') return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!this._audioCtx) {
+        this._audioCtx = new AudioCtx();
+      }
+      if (this._audioCtx.state === 'suspended') {
+        this._audioCtx.resume().catch(() => {});
+      }
+      // Play a silent 1ms buffer to unlock mobile Safari / Chrome WebAudio on first tap
+      const buf = this._audioCtx.createBuffer(1, 1, 22050);
+      const src = this._audioCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this._audioCtx.destination);
+      src.start(0);
+      this._audioUnlocked = true;
+    } catch (e) {
+      console.debug('Audio unlock skipped:', e);
+    }
+  },
+
+  initGlobalAlerts() {
+    const unlockOnce = () => {
+      this.unlockAudio();
+      document.removeEventListener('pointerdown', unlockOnce);
+      document.removeEventListener('touchstart', unlockOnce);
+      document.removeEventListener('keydown', unlockOnce);
+    };
+    document.addEventListener('pointerdown', unlockOnce, { passive: true });
+    document.addEventListener('touchstart', unlockOnce, { passive: true });
+    document.addEventListener('keydown', unlockOnce, { passive: true });
+
+    if (!this._globalAlertTimer) {
+      // Seed initial seen alerts quietly and poll every 4s when user is on any other tab
+      this.pollGlobalAlerts();
+      this._globalAlertTimer = setInterval(() => {
+        if (!document.hidden && App.State.activeTab !== 'mcx') {
+          this.pollGlobalAlerts();
+        }
+      }, 4000);
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+          if (App.State.activeTab === 'mcx') {
+            this.pollOverview(false);
+          } else {
+            this.pollGlobalAlerts();
+          }
+        }
+      });
+    }
+  },
+
+  async pollGlobalAlerts() {
+    try {
+      const res = await fetch(`/api/mcx/alerts?limit=5&_t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const alerts = await res.json();
+      if (Array.isArray(alerts)) {
+        this._notifyNewAlerts(alerts);
+      }
+    } catch (e) {
+      console.debug('Global alert poll error:', e);
+    }
+  },
+
   playChime() {
     if (!this._soundEnabled) return;
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      if (!this._audioCtx) {
+        this._audioCtx = new AudioCtx();
+      }
+      const ctx = this._audioCtx;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.connect(gain);
@@ -5523,6 +5995,11 @@ App.MCX = {
     } catch (e) {
       console.debug('Audio chime error:', e);
     }
+    try {
+      if (navigator && typeof navigator.vibrate === 'function') {
+        navigator.vibrate([160, 70, 160]);
+      }
+    } catch (e) {}
   },
 
   async pollOverview(forceChart = false) {
@@ -5671,6 +6148,99 @@ App.MCX = {
     return `${isBuy ? '🟢 BUY SIGNAL' : '🔴 SELL SIGNAL'}${isTest ? ' [TEST]' : ''}`;
   },
 
+  _notifyNewAlerts(alerts) {
+    if (!Array.isArray(alerts) || alerts.length === 0) {
+      this._alertsInitialized = true;
+      return;
+    }
+
+    const newest = alerts[0];
+    let shouldTrigger = false;
+    if (!this._alertsInitialized) {
+      this._alertsInitialized = true;
+      alerts.forEach(a => {
+        if (a && a.id) this._seenAlertIds.add(a.id);
+      });
+      if (newest && String(newest.signal_label || '').includes('[TEST]')) {
+        shouldTrigger = true;
+      }
+    } else if (newest && !this._seenAlertIds.has(newest.id)) {
+      this._seenAlertIds.add(newest.id);
+      shouldTrigger = true;
+    }
+
+    if (!shouldTrigger || !newest) return;
+
+    this.playChime();
+    if (App.State.activeTab === 'mcx') {
+      this.showBanner(newest);
+    }
+    this.showFloatingToast(newest);
+
+    if ('Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification(`🚨 F&O Signal Alert!`, {
+          body: `${newest.commodity_name} (${newest.timeframe}) -> ${this._formatCleanSignalLabel(newest)} at ${this.formatInstrumentPrice(newest.symbol, newest.price, false)}`,
+          icon: '/static/favicon.ico',
+        });
+      } catch (e) {}
+    }
+  },
+
+  showFloatingToast(alert) {
+    if (!alert) return;
+    let toast = document.querySelector('#mcx-floating-toast');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.id = 'mcx-floating-toast';
+      toast.className = 'mcx-floating-toast';
+      toast.setAttribute('role', 'status');
+      toast.setAttribute('aria-live', 'polite');
+      document.body.appendChild(toast);
+    }
+
+    const isBear = String(alert.signal || '').toUpperCase() !== 'BUY' &&
+      String(alert.signal_label || '').toUpperCase().includes('BEAR');
+    toast.classList.toggle('is-bearish', isBear);
+    const label = this._formatCleanSignalLabel(alert);
+    const priceStr = this.formatInstrumentPrice(alert.symbol, alert.price, false);
+
+    toast.innerHTML = `
+      <div class="mcx-toast-body">
+        <div class="mcx-toast-head">
+          <span class="mcx-toast-icon">${alert.icon || '🚨'}</span>
+          <strong class="mcx-toast-title">${label}</strong>
+        </div>
+        <div class="mcx-toast-desc">${alert.commodity_name || alert.symbol} (${alert.timeframe}) • ${priceStr}</div>
+      </div>
+      <div class="mcx-toast-actions">
+        <button type="button" class="btn-primary btn-xs" id="mcx-toast-view-btn">Chart</button>
+        <button type="button" class="btn-subtle btn-xs" id="mcx-toast-close-btn" aria-label="Dismiss alert">✕</button>
+      </div>
+    `;
+
+    const viewBtn = toast.querySelector('#mcx-toast-view-btn');
+    const closeBtn = toast.querySelector('#mcx-toast-close-btn');
+    if (viewBtn) {
+      viewBtn.onclick = () => {
+        toast.classList.remove('is-visible');
+        if (App.Router && App.State.activeTab !== 'mcx') {
+          App.Router.switchTab('mcx');
+        }
+        setTimeout(() => this.viewChartForAlert(alert.symbol, alert.timeframe), 60);
+      };
+    }
+    if (closeBtn) {
+      closeBtn.onclick = () => toast.classList.remove('is-visible');
+    }
+
+    toast.classList.add('is-visible');
+    if (this._toastHideTimer) clearTimeout(this._toastHideTimer);
+    this._toastHideTimer = setTimeout(() => {
+      toast.classList.remove('is-visible');
+    }, 9000);
+  },
+
   updateAlerts(alerts) {
     if (!alerts || !Array.isArray(alerts)) return;
     const tbody = document.querySelector('#mcx-alerts-tbody');
@@ -5690,32 +6260,7 @@ App.MCX = {
       return;
     }
 
-    // Seed seen IDs quietly on first load; trigger chime/banner for subsequent live signals or manual test alerts
-    const newest = alerts[0];
-    if (!this._alertsInitialized) {
-      this._alertsInitialized = true;
-      alerts.forEach(a => {
-        if (a && a.id) this._seenAlertIds.add(a.id);
-      });
-      if (newest && String(newest.signal_label || '').includes('[TEST]')) {
-        this.playChime();
-        this.showBanner(newest);
-      }
-    } else if (newest && !this._seenAlertIds.has(newest.id)) {
-      this._seenAlertIds.add(newest.id);
-      this.playChime();
-      this.showBanner(newest);
-
-      // Browser system notification
-      if ('Notification' in window && Notification.permission === 'granted') {
-        try {
-          new Notification(`🚨 F&O Signal Alert!`, {
-            body: `${newest.commodity_name} (${newest.timeframe}) -> ${this._formatCleanSignalLabel(newest)} at ${this.formatInstrumentPrice(newest.symbol, newest.price, false)}`,
-            icon: '/static/favicon.ico',
-          });
-        } catch (e) {}
-      }
-    }
+    this._notifyNewAlerts(alerts);
 
     // Build table rows using semantic theme-aware classes
     tbody.innerHTML = alerts.map(a => {
@@ -5733,7 +6278,10 @@ App.MCX = {
           <td class="mcx-alert-num">${Number(a.rsi).toFixed(1)}</td>
           <td class="mcx-alert-num">${a.momentum > 0 ? '+' : ''}${Number(a.momentum).toFixed(2)}</td>
           <td style="text-align: center;">
-            <button class="btn-subtle btn-xs" onclick="App.MCX.viewChartForAlert('${a.symbol}', '${a.timeframe}')">Chart</button>
+            <div style="display: inline-flex; gap: 4px; align-items: center;">
+              <button class="btn-subtle btn-xs" onclick="App.MCX.viewChartForAlert('${a.symbol}', '${a.timeframe}')">Chart</button>
+              <button class="btn-primary btn-xs" onclick="App.MCX.openPaperTrade('${a.symbol}', '${a.signal}', 'Knoxville Divergence')">Trade</button>
+            </div>
           </td>
         </tr>
       `;
@@ -5754,6 +6302,17 @@ App.MCX = {
     if (title) title.textContent = `🚨 ${this._formatCleanSignalLabel(alert)}!`;
     if (desc) desc.textContent = `${alert.commodity_name} (${alert.timeframe}) confirmed at ${alert.price} on candle close.`;
     banner.style.display = 'flex';
+  },
+
+  openPaperTrade(symOverride = null, sideOverride = null, strategyOverride = 'Knoxville Divergence') {
+    if (!window.App || !App.Paper) return;
+    const rawSym = symOverride || this._activeCommodity || 'CRUDEOIL';
+    const isIdx = this.isNseIndex(rawSym);
+    const paperSym = isIdx ? (rawSym === 'NIFTY50' ? 'NIFTY' : rawSym) : rawSym;
+    const cData = this._commoditiesData && this._commoditiesData[rawSym];
+    const ltp = cData && cData.latest_price > 0 ? Number(cData.latest_price) : 0;
+    const instType = isIdx ? 'OPTION' : 'FUTURE';
+    App.Paper.prefillOrder(paperSym, isIdx ? 0 : ltp, strategyOverride, instType, sideOverride);
   },
 
   selectChartCommodity(sym) {
@@ -5855,12 +6414,32 @@ App.MCX = {
     }
     if (iconEl) iconEl.textContent = icon;
 
-    if (this._chartMode === 'tv' && sourceBadge) {
-      sourceBadge.textContent = `TradingView: ${widgetSym}`;
-      sourceBadge.classList.remove('mcx-src-zerodha', 'mcx-src-yahoo', 'mcx-src-fallback');
-      sourceBadge.style.background = '';
-      sourceBadge.style.color = '';
-      sourceBadge.style.borderColor = '';
+    const cachedChartForHeader = this._chartDataCache && this._chartDataCache[`${sym}_${tf}`];
+    if (sourceBadge) {
+      if (this._chartMode === 'tv') {
+        sourceBadge.textContent = `TradingView: ${widgetSym}`;
+        sourceBadge.classList.remove('mcx-src-zerodha', 'mcx-src-yahoo', 'mcx-src-fallback');
+        sourceBadge.style.background = '';
+        sourceBadge.style.color = '';
+        sourceBadge.style.borderColor = '';
+      } else if (cachedChartForHeader && cachedChartForHeader.source) {
+        const cSrc = cachedChartForHeader.source;
+        const cIdx = cachedChartForHeader.exchange === 'NSE' || isIdx;
+        sourceBadge.classList.remove('mcx-src-zerodha', 'mcx-src-yahoo', 'mcx-src-fallback');
+        if (cSrc === 'groww' || cSrc === 'zerodha') {
+          sourceBadge.textContent = cIdx ? '🟢 Groww Live NSE' : '🟢 Zerodha Live MCX';
+          sourceBadge.classList.add('mcx-src-zerodha');
+        } else if (cSrc === 'upstox') {
+          sourceBadge.textContent = cIdx ? '🟢 Upstox Live NSE' : '🟢 Upstox Live MCX INR';
+          sourceBadge.classList.add('mcx-src-zerodha');
+        } else {
+          sourceBadge.textContent = '⚠️ Synthetic Fallback';
+          sourceBadge.classList.add('mcx-src-fallback');
+        }
+      } else {
+        sourceBadge.textContent = isIdx ? 'Loading NSE…' : 'Loading MCX…';
+        sourceBadge.classList.remove('mcx-src-zerodha', 'mcx-src-yahoo', 'mcx-src-fallback');
+      }
     }
 
     if (tvFeedNote) {
@@ -5927,6 +6506,15 @@ App.MCX = {
     const isDark = document.documentElement.classList.contains('dark-theme');
     const tvTheme = isDark ? 'dark' : 'light';
     const widgetSym = this.getTvWidgetSymbol(this._activeCommodity);
+    if (this.isNseIndex(this._activeCommodity)) {
+      this._tvRenderedKey = null;
+      this._tvRenderedTheme = tvTheme;
+      this._renderTvFallback(
+        host,
+        `TradingView restricts external iframe embedding for <strong>${widgetSym}</strong> ("This symbol isn't available here"). Switch to our <strong>F&amp;O Live Chart</strong> for real-time Groww/Upstox NSE candles, or open directly on TradingView.`
+      );
+      return;
+    }
     const tvInterval = this.getTvInterval(this._activeTimeframe);
     const key = `${widgetSym}_${tvInterval}_${tvTheme}`;
     if (!force && this._tvRenderedKey === key && host.querySelector('iframe')) {
@@ -5990,7 +6578,7 @@ App.MCX = {
           'TradingView embed did not render an interactive chart frame (blocked by browser/network or ad-shield). Switch to F&O Live Chart or open TradingView directly.'
         );
       }
-    }, 9000);
+    }, 5000);
 
     const syncEl = document.querySelector('#mcx-chart-last-sync');
     if (syncEl) syncEl.textContent = `Streaming ${widgetSym} (${this._activeTimeframe})`;
@@ -6110,15 +6698,87 @@ App.MCX = {
         const opts = { width: rect.width };
         if (rect.height > 150) opts.height = rect.height;
         this._chartInstance.applyOptions(opts);
+        if (this._pendingFit) {
+          this._pendingFit = false;
+          this._chartInstance.timeScale().fitContent();
+        }
       }
     });
     this._resizeObserver.observe(container);
+  },
+
+  async warmupDefaultChart() {
+    try {
+      const cfg = this._knoxSettings || { bars_back: 200, rsi_period: 14, momentum_period: 20 };
+      const sym = this._activeCommodity || 'CRUDEOIL';
+      const tf = this._activeTimeframe || '15m';
+      const cacheKey = `${sym}_${tf}`;
+      if (this._chartDataCache[cacheKey]) return;
+      const params = new URLSearchParams({
+        symbol: sym,
+        timeframe: tf,
+        force: 'false',
+        bars_back: cfg.bars_back,
+        rsi_period: cfg.rsi_period,
+        momentum_period: cfg.momentum_period,
+      });
+      const res = await fetch(`/api/mcx/chart?${params.toString()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && Array.isArray(data.candles) && data.candles.length) {
+        this._chartDataCache[cacheKey] = data;
+      }
+    } catch (e) {}
+  },
+
+  async _warmSiblingCharts() {
+    if (this._siblingsWarmed) return;
+    this._siblingsWarmed = true;
+    const cfg = this._knoxSettings || { bars_back: 200, rsi_period: 14, momentum_period: 20 };
+    const activeSym = this._activeCommodity || 'CRUDEOIL';
+    const targets = [
+      ['CRUDEOIL', '15m'],
+      ['GOLD', '15m'],
+      ['SILVER', '15m'],
+      ['NIFTY50', '15m'],
+      ['BANKNIFTY', '15m'],
+      [activeSym, '1h'],
+      [activeSym, '3h'],
+    ];
+    await Promise.all(targets.map(async ([sym, tf]) => {
+      const k = `${sym}_${tf}`;
+      if (this._chartDataCache[k]) return;
+      try {
+        const params = new URLSearchParams({
+          symbol: sym,
+          timeframe: tf,
+          force: 'false',
+          bars_back: cfg.bars_back,
+          rsi_period: cfg.rsi_period,
+          momentum_period: cfg.momentum_period,
+        });
+        const res = await fetch(`/api/mcx/chart?${params.toString()}`, { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.candles) && data.candles.length) {
+            this._chartDataCache[k] = data;
+          }
+        }
+      } catch (e) {}
+    }));
   },
 
   async renderKnoxChart({ silent = false, force = false } = {}) {
     if (silent && App.State.activeTab !== 'mcx') return;
     const container = document.querySelector('#mcx-chart-container');
     if (!container) return;
+
+    if (this._chartAbortCtrl && (!silent || force)) {
+      try { this._chartAbortCtrl.abort(); } catch (e) {}
+    }
+    const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this._chartAbortCtrl = abortCtrl;
+    this._chartFetching = true;
 
     const reqId = ++this._chartReqId;
     const cacheKey = `${this._activeCommodity}_${this._activeTimeframe}`;
@@ -6145,12 +6805,12 @@ App.MCX = {
         sourceBadge.style.background = '';
         sourceBadge.style.color = '';
         sourceBadge.style.borderColor = '';
-        if (src === 'zerodha') {
-          sourceBadge.textContent = isIdx ? '🟢 Zerodha Live NSE' : '🟢 Zerodha Live F&O';
+        if (src === 'groww' || src === 'zerodha') {
+          sourceBadge.textContent = isIdx ? '🟢 Groww Live NSE' : '🟢 Zerodha Live MCX';
           sourceBadge.classList.add('mcx-src-zerodha');
-        } else if (src === 'yahoo') {
-          sourceBadge.textContent = isIdx ? '🟢 NSE Live Index (IST)' : '🟡 Yahoo Proxy (INR)';
-          sourceBadge.classList.add(isIdx ? 'mcx-src-zerodha' : 'mcx-src-yahoo');
+        } else if (src === 'upstox') {
+          sourceBadge.textContent = isIdx ? '🟢 Upstox Live NSE' : '🟢 Upstox Live MCX INR';
+          sourceBadge.classList.add('mcx-src-zerodha');
         } else {
           sourceBadge.textContent = '⚠️ Synthetic Fallback';
           sourceBadge.classList.add('mcx-src-fallback');
@@ -6158,27 +6818,7 @@ App.MCX = {
       }
 
       if (sourceBanner) {
-        if (src === 'zerodha' || (isIdx && src === 'yahoo')) {
-          sourceBanner.style.display = 'none';
-        } else {
-          sourceBanner.style.display = 'flex';
-          const connectBtn = sourceBanner.querySelector('.mcx-banner-connect-btn');
-          const errStr = String(data.zerodha_error || '');
-          const isPermIssue = this._zerodhaAuthed && errStr.toLowerCase().includes('permission');
-          if (connectBtn) {
-            connectBtn.style.display = isPermIssue ? 'none' : '';
-          }
-          if (sourceBannerText) {
-            sourceBannerText.title = errStr || '';
-            if (isPermIssue) {
-              sourceBannerText.textContent = 'ℹ️ Kite Historical inactive — using Yahoo proxy candles';
-            } else {
-              sourceBannerText.textContent = src === 'yahoo'
-                ? '🟡 Proxy INR candles — connect Zerodha for live F&O'
-                : '⚠️ Fallback candles — connect Zerodha for live F&O';
-            }
-          }
-        }
+        sourceBanner.style.display = 'none';
       }
 
       if (syncEl) {
@@ -6187,8 +6827,13 @@ App.MCX = {
       }
     };
 
+    let loadingDelayTimer = null;
     if (!silent && !this._chartDataCache[cacheKey]) {
-      setLoadingMessage(`<span class="mcx-chart-loading-text">Loading live F&amp;O chart…</span>`, true);
+      loadingDelayTimer = setTimeout(() => {
+        if (reqId === this._chartReqId && !this._chartDataCache[cacheKey]) {
+          setLoadingMessage(`<span class="mcx-chart-loading-text">Loading live F&amp;O chart…</span>`, true);
+        }
+      }, 150);
     }
 
     const applyChartData = (data, shouldFit) => {
@@ -6230,6 +6875,7 @@ App.MCX = {
           currPriceElFast.textContent = this.formatInstrumentPrice(data.symbol || this._activeCommodity, fastLtp, false);
         }
         updateSourceIndicators(data);
+        setLoadingMessage(null, false);
         return;
       }
 
@@ -6305,10 +6951,10 @@ App.MCX = {
       updateSourceIndicators(data);
 
       if (container.clientWidth > 0) {
-        this._chartInstance.applyOptions({ width: container.clientWidth });
-      }
-      if (shouldFit) {
-        this._chartInstance.timeScale().fitContent();
+        this._resizeChartToContainer(shouldFit);
+      } else {
+        if (shouldFit) this._pendingFit = true;
+        requestAnimationFrame(() => this._resizeChartToContainer(shouldFit));
       }
     };
 
@@ -6340,7 +6986,11 @@ App.MCX = {
         momentum_period: cfg.momentum_period,
         _t: Date.now(),
       });
-      const res = await fetch(`/api/mcx/chart?${chartParams.toString()}`, { cache: 'no-store' });
+      const res = await fetch(`/api/mcx/chart?${chartParams.toString()}`, {
+        cache: 'no-store',
+        signal: abortCtrl ? abortCtrl.signal : undefined,
+      });
+      if (loadingDelayTimer) { clearTimeout(loadingDelayTimer); loadingDelayTimer = null; }
       if (reqId !== this._chartReqId) return;
       if (!res.ok) throw new Error(`Chart API returned HTTP ${res.status}`);
       const data = await res.json();
@@ -6349,7 +6999,12 @@ App.MCX = {
       this._chartDataCache[cacheKey] = data;
       applyChartData(data, isSwitching || !this._hasRenderedCandles);
       setLoadingMessage(null, false);
+      if (!this._siblingsWarmed) {
+        setTimeout(() => this._warmSiblingCharts(), 100);
+      }
     } catch (err) {
+      if (loadingDelayTimer) { clearTimeout(loadingDelayTimer); loadingDelayTimer = null; }
+      if (err && err.name === 'AbortError') return;
       if (reqId !== this._chartReqId) return;
       console.error('Failed to render MCX chart:', err);
       if (!this._hasRenderedCandles) {
@@ -6360,10 +7015,16 @@ App.MCX = {
       } else {
         setLoadingMessage(null, false);
       }
+    } finally {
+      if (loadingDelayTimer) { clearTimeout(loadingDelayTimer); loadingDelayTimer = null; }
+      if (this._chartAbortCtrl === abortCtrl) {
+        this._chartFetching = false;
+      }
     }
   },
 
   async sendTestAlert() {
+    this.unlockAudio();
     try {
       const res = await fetch('/api/mcx/test-alert', { method: 'POST' });
       if (res.ok) {
@@ -6792,6 +7453,9 @@ App.Init = {
     App.Paper.init();
     App.Backtester.init();
     App.Router.init();
+    if (App.MCX && App.MCX.initGlobalAlerts) {
+      App.MCX.initGlobalAlerts();
+    }
 
     // Load initial market data and metadata concurrently for smooth startup
     const signalsPromise = App.Screener.fetchSignals();
@@ -6801,6 +7465,9 @@ App.Init = {
     ]);
     App.Autocomplete.initAll();
     await signalsPromise;
+    if (App.MCX && App.MCX.warmupDefaultChart && App.State.activeTab !== 'mcx') {
+      setTimeout(() => App.MCX.warmupDefaultChart(), 600);
+    }
   },
 
   async loadUniverseSymbols() {

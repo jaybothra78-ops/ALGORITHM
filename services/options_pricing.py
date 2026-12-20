@@ -165,6 +165,17 @@ class VolatilityModel:
         "ADANIPORTS": 0.320,
         "DLF": 0.320,
         "VEDL": 0.340,
+
+        # MCX Commodities
+        "CRUDEOIL": 0.360,
+        "CRUDEOILM": 0.360,
+        "NATURALGAS": 0.520,
+        "GOLD": 0.175,
+        "GOLDM": 0.175,
+        "SILVER": 0.270,
+        "SILVERM": 0.270,
+        "COPPER": 0.240,
+        "ZINC": 0.250,
     }
 
     DEFAULT_EQUITY_IV: float = 0.280
@@ -286,6 +297,15 @@ class NSEDerivativesMaster:
         "NBCC": 2.5,
         "BOSCHLTD": 200.0,
         "MRF": 500.0,
+        "CRUDEOIL": 50.0,
+        "CRUDEOILM": 50.0,
+        "GOLD": 500.0,
+        "GOLDM": 500.0,
+        "SILVER": 1000.0,
+        "SILVERM": 1000.0,
+        "NATURALGAS": 5.0,
+        "COPPER": 10.0,
+        "ZINC": 2.5,
     }
 
     INDEX_SYMBOLS: set[str] = {
@@ -299,8 +319,14 @@ class NSEDerivativesMaster:
 
     @classmethod
     def get_lot_size(cls, symbol: str, spot_price: float = 0.0) -> int:
-        """Fetch standard lot size with spot-price fallback for unmapped equities."""
+        """Fetch standard lot size with MCX contract multiplier & equity fallback."""
         clean_sym = symbol.strip().upper()
+        try:
+            from services.upstox_feed import UpstoxPublicFeed
+            if UpstoxPublicFeed.is_mcx_symbol(clean_sym):
+                return UpstoxPublicFeed.get_instance().get_mcx_future_spec(clean_sym)["lot_size"]
+        except Exception:
+            pass
         if clean_sym in cls.LOT_SIZES:
             return cls.LOT_SIZES[clean_sym]
 
@@ -349,6 +375,20 @@ class NSEDerivativesMaster:
           - Stock Options: Monthly cycle on the Last Thursday of current, next, and far months.
         """
         clean_sym = symbol.strip().upper()
+
+        # 0. MCX Commodities live expiry calendar from Upstox public master (zero HTTP overhead)
+        try:
+            from services.upstox_feed import UpstoxPublicFeed
+            if UpstoxPublicFeed.is_mcx_symbol(clean_sym):
+                feed = UpstoxPublicFeed.get_instance()
+                opt_exps = feed.get_mcx_option_expiries(clean_sym)
+                if opt_exps:
+                    return opt_exps
+                spec = feed.get_mcx_future_spec(clean_sym)
+                if spec and spec.get("expiries"):
+                    return spec["expiries"]
+        except Exception as exc:
+            logger.debug(f"Upstox MCX calendar error for {clean_sym}: {exc}")
 
         # 1. Try real exchange live expiry calendar from Groww
         try:
@@ -545,76 +585,24 @@ class OptionsPricingService:
         """Generate standard ATM, ITM, and OTM strike ladder around spot price with accurate DTE."""
         clean_sym = symbol.strip().upper()
 
-        # 1. Try real-world exchange live strike ladder from Groww
-        try:
-            from services.groww_service import GrowwOptionsService
-            groww_data = GrowwOptionsService.get_instance().get_option_strikes(clean_sym, spot_price, expiry_date_str)
-            if groww_data and groww_data.get("strikes"):
-                exp_info = NSEDerivativesMaster.resolve_expiry_date(expiry_date_str, clean_sym)
-                dte = float(exp_info["days_to_expiry"])
-                groww_data["days_to_expiry"] = dte
-                actual_spot = float(groww_data.get("spot_price") or spot_price)
-                for s in groww_data["strikes"]:
-                    if s.get("ce_delta") is None or float(s.get("ce_premium") or 0) <= 0:
-                        ce_calc = cls.calculate_bsm_price(actual_spot, s["strike"], dte, symbol=clean_sym, option_type="CE")
-                        if s.get("ce_delta") is None:
-                            s["ce_delta"] = ce_calc["delta"]
-                        if float(s.get("ce_premium") or 0) <= 0:
-                            s["ce_premium"] = ce_calc["premium"]
-                    if s.get("pe_delta") is None or float(s.get("pe_premium") or 0) <= 0:
-                        pe_calc = cls.calculate_bsm_price(actual_spot, s["strike"], dte, symbol=clean_sym, option_type="PE")
-                        if s.get("pe_delta") is None:
-                            s["pe_delta"] = pe_calc["delta"]
-                        if float(s.get("pe_premium") or 0) <= 0:
-                            s["pe_premium"] = pe_calc["premium"]
-                return groww_data
-        except Exception as exc:
-            logger.debug(f"Groww live strikes error for {clean_sym}: {exc}")
+        # 0. MCX Commodity Options via Upstox public v3 API (no auth required)
+        from services.upstox_feed import UpstoxPublicFeed
+        if UpstoxPublicFeed.is_mcx_symbol(clean_sym):
+            return UpstoxPublicFeed.get_instance().get_mcx_option_strikes(clean_sym, spot_price, expiry_date_str)
 
-        # 2. Synthetic BSM Fallback
-        step = NSEDerivativesMaster.get_strike_step(clean_sym, spot_price)
-        lot_size = NSEDerivativesMaster.get_lot_size(clean_sym, spot_price)
-        expiries = NSEDerivativesMaster.get_expiry_calendar(clean_sym)
+        # 1. Real-world exchange live strike ladder from Groww only (no synthetic BSM fallback)
+        from services.groww_service import GrowwOptionsService
+        groww_data = GrowwOptionsService.get_instance().get_option_strikes(clean_sym, spot_price, expiry_date_str)
+        if not groww_data or not groww_data.get("strikes"):
+            raise ValueError(f"Live option chain unavailable for {clean_sym}")
 
-        if expiry_date_str:
-            days_to_expiry = NSEDerivativesMaster.calculate_days_to_expiry(expiry_date_str, clean_sym)
-        elif expiries:
-            days_to_expiry = expiries[0]["days_to_expiry"]
-        else:
-            days_to_expiry = 3.0
-
-        # Calculate nearest round ATM strike
-        atm_strike = round(spot_price / step) * step
-
-        strikes = []
-        for offset in range(-5, 6):
-            strike = round(atm_strike + (offset * step), 2)
-            ce_calc = cls.calculate_bsm_price(spot_price, strike, days_to_expiry, symbol=clean_sym, option_type="CE")
-            pe_calc = cls.calculate_bsm_price(spot_price, strike, days_to_expiry, symbol=clean_sym, option_type="PE")
-
-            tag = "ATM" if offset == 0 else (f"ITM {abs(offset)}" if offset < 0 else f"OTM +{offset}")
-            pe_tag = "ATM" if offset == 0 else (f"OTM +{abs(offset)}" if offset < 0 else f"ITM {offset}")
-
-            strikes.append({
-                "strike": strike,
-                "is_atm": offset == 0,
-                "ce_tag": tag,
-                "pe_tag": pe_tag,
-                "ce_premium": ce_calc["premium"],
-                "ce_change_pct": 0.0,
-                "ce_delta": ce_calc["delta"],
-                "pe_premium": pe_calc["premium"],
-                "pe_change_pct": 0.0,
-                "pe_delta": pe_calc["delta"],
-            })
-
-        return {
-            "symbol": clean_sym,
-            "spot_price": spot_price,
-            "atm_strike": atm_strike,
-            "strike_step": step,
-            "lot_size": lot_size,
-            "days_to_expiry": days_to_expiry,
-            "strikes": strikes,
-            "expiries": expiries,
-        }
+        exp_info = NSEDerivativesMaster.resolve_expiry_date(expiry_date_str, clean_sym)
+        dte = float(exp_info["days_to_expiry"])
+        groww_data["days_to_expiry"] = dte
+        actual_spot = float(groww_data.get("spot_price") or spot_price)
+        for s in groww_data["strikes"]:
+            if s.get("ce_delta") is None:
+                s["ce_delta"] = cls.calculate_bsm_price(actual_spot, s["strike"], dte, symbol=clean_sym, option_type="CE")["delta"]
+            if s.get("pe_delta") is None:
+                s["pe_delta"] = cls.calculate_bsm_price(actual_spot, s["strike"], dte, symbol=clean_sym, option_type="PE")["delta"]
+        return groww_data
