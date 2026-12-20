@@ -65,6 +65,7 @@ class LookbackResponse(BaseModel):
     total_scanned: int = Field(..., description="Total universe symbols scanned")
     total_flagged: int = Field(..., description="Total symbols meeting at least one condition")
     items: list[LookbackItem] = Field(default_factory=list, description="Array of flagged stock opportunities")
+    latest_market_date: str | None = Field(default=None, description="Latest OHLC bar date across scanned symbols")
     timestamp: float = Field(..., description="Epoch timestamp of generation")
 
 

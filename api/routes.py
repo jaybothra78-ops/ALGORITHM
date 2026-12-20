@@ -181,16 +181,34 @@ def get_universe_symbols_endpoint(
         raise HTTPException(500, f"Failed to retrieve universe symbols: {exc}") from exc
 
 
+@router.get("/market/search", response_model=list[dict[str, Any]])
+def search_market_symbols_endpoint(
+    q: str = Query("", description="Stock symbol or company name search query"),
+    limit: int = Query(25, ge=1, le=50),
+    user: dict[str, Any] = Depends(get_current_user),
+    response: Response = None,
+) -> list[dict[str, Any]]:
+    """Search any NSE, BSE, or global stock symbol or company name (not limited to watchlists)."""
+    if response:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    try:
+        from services.universe import search_market_symbols
+        return search_market_symbols(query=q, user_id=user["id"], limit=limit)
+    except Exception as exc:
+        raise HTTPException(500, f"Market symbol search failed: {exc}") from exc
+
+
 
 @router.post("/scan/run", response_model=ScanResponse)
 @router.post("/signals/scan", response_model=ScanResponse)
 def trigger_scan_now(
-
     strategy: str = Query("RSI", description="Strategy to execute (RSI, RB_KnoxDiv, ALL)"),
+    refresh: bool = Query(True, description="Force fresh market data download before scanning"),
 ) -> ScanResponse:
     """Manually trigger daily market scan and signal persistence."""
     try:
-        return ScannerEngine.run_daily_scan(strategy_name=strategy)
+        return ScannerEngine.run_daily_scan(strategy_name=strategy, force_refresh=refresh)
     except Exception as exc:
         raise HTTPException(500, f"Scan execution failed: {exc}") from exc
 
@@ -298,18 +316,26 @@ def get_symbol_ohlc(
             if s_clean not in ohlc_dict or ohlc_dict[s_clean].empty:
                 raise HTTPException(404, f"No 30-minute intraday OHLC history available for {s_clean}")
 
-            df = ohlc_dict[s_clean]
+            df = ohlc_dict[s_clean].dropna(subset=["Open", "High", "Low", "Close"]).sort_index()
             candles = []
+            seen_times: set[int] = set()
             for idx, row in df.iterrows():
                 ts_sec = int(idx.timestamp())
+                if ts_sec in seen_times:
+                    continue
+                seen_times.add(ts_sec)
                 dt_str = idx.strftime("%Y-%m-%d %H:%M") if hasattr(idx, "strftime") else str(idx)[:16]
+                op = round(float(row["Open"]), 2)
+                hi = round(float(row["High"]), 2)
+                lo = round(float(row["Low"]), 2)
+                cl = round(float(row["Close"]), 2)
                 candles.append({
                     "time": ts_sec,
                     "datetime": dt_str,
-                    "open": round(float(row["Open"]), 2),
-                    "high": round(float(row["High"]), 2),
-                    "low": round(float(row["Low"]), 2),
-                    "close": round(float(row["Close"]), 2),
+                    "open": op,
+                    "high": max(hi, op, cl),
+                    "low": min(lo, op, cl),
+                    "close": cl,
                 })
             return candles
         else:
@@ -317,17 +343,25 @@ def get_symbol_ohlc(
             if s_clean not in ohlc_dict or ohlc_dict[s_clean].empty:
                 raise HTTPException(404, f"No OHLC history available for {s_clean}")
 
-            df = ohlc_dict[s_clean]
+            df = ohlc_dict[s_clean].dropna(subset=["Open", "High", "Low", "Close"]).sort_index()
             candles = []
+            seen_dates: set[str] = set()
             for idx, row in df.iterrows():
                 date_str = idx.strftime("%Y-%m-%d") if hasattr(idx, "strftime") else str(idx)[:10]
+                if date_str in seen_dates:
+                    continue
+                seen_dates.add(date_str)
+                op = round(float(row["Open"]), 2)
+                hi = round(float(row["High"]), 2)
+                lo = round(float(row["Low"]), 2)
+                cl = round(float(row["Close"]), 2)
                 candles.append({
                     "time": date_str,
                     "datetime": date_str,
-                    "open": round(float(row["Open"]), 2),
-                    "high": round(float(row["High"]), 2),
-                    "low": round(float(row["Low"]), 2),
-                    "close": round(float(row["Close"]), 2),
+                    "open": op,
+                    "high": max(hi, op, cl),
+                    "low": min(lo, op, cl),
+                    "close": cl,
                 })
             return candles
     except HTTPException:
@@ -414,6 +448,8 @@ def get_option_strikes_endpoint(
     try:
         from services.paper_service import PaperTradingService
         return PaperTradingService.get_option_strikes(symbol, expiry_date=expiry_date)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(500, f"Failed to fetch option strikes for {symbol}: {exc}") from exc
 
@@ -441,20 +477,37 @@ def get_option_price_endpoint(
 
 @router.get("/market/fno-symbols", response_model=list[dict[str, str]])
 def get_fno_symbols_endpoint() -> list[dict[str, str]]:
-    """Return all available F&O tradeable indices and equity symbols in the user universe."""
+    """Return all available F&O tradeable indices, equity symbols, and MCX commodities."""
     try:
         from services.groww_service import GrowwOptionsService
+        from services.upstox_feed import UpstoxPublicFeed
+
         slugs = GrowwOptionsService.get_instance()._SLUG_CACHE
         indices = ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX"]
         result = []
         for idx in indices:
             result.append({"symbol": idx, "type": "INDEX"})
+        for mcx_item in UpstoxPublicFeed.get_instance().get_mcx_catalog():
+            result.append({"symbol": mcx_item["symbol"], "type": "MCX"})
         for sym in sorted(slugs.keys()):
             if sym not in indices and sym not in ("NIFTY50",):
                 result.append({"symbol": sym, "type": "STOCK"})
         return result
     except Exception as exc:
         raise HTTPException(500, f"Failed to fetch F&O symbols: {exc}") from exc
+
+
+@router.get("/market/mcx-spec", response_model=dict[str, Any])
+def get_mcx_spec_endpoint(
+    symbol: str = Query(..., description="MCX Commodity ticker (e.g. CRUDEOIL, GOLD, SILVER, NATURALGAS)"),
+    expiry_date: str | None = Query(None, description="Optional expiry date YYYY-MM-DD"),
+) -> dict[str, Any]:
+    """Return MCX Futures contract metadata, lot multiplier, active expiries, and live LTP."""
+    try:
+        from services.paper_service import PaperTradingService
+        return PaperTradingService.get_mcx_future_spec(symbol, expiry_date=expiry_date)
+    except Exception as exc:
+        raise HTTPException(500, f"Failed to fetch MCX spec for {symbol}: {exc}") from exc
 
 
 @router.get("/paper/summary", response_model=PaperPortfolioSummary)

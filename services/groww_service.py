@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 import requests
+from requests.adapters import HTTPAdapter
 from core.logging import logger
 
 
@@ -32,8 +33,23 @@ class GrowwOptionsService:
     def get_instance(cls) -> GrowwOptionsService:
         if cls._instance is None:
             cls._instance = GrowwOptionsService()
+            cls._instance._init_session()
             cls._instance._load_slugs()
         return cls._instance
+
+    def _init_session(self) -> None:
+        """Initialize persistent HTTP keep-alive session for Groww API."""
+        session = requests.Session()
+        session.headers.update(self._HEADERS)
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
+        self._session = session
+
+    def _http_get(self, url: str, timeout: int = 5) -> requests.Response:
+        if not getattr(self, "_session", None):
+            self._init_session()
+        return self._session.get(url, timeout=timeout)
 
     def _load_slugs(self) -> None:
         """Load pre-compiled universe F&O slugs from config/groww_fno_slugs.json."""
@@ -91,7 +107,7 @@ class GrowwOptionsService:
 
         try:
             url = f"https://groww.in/v1/api/search/v1/entity?app=false&entity_type=Stocks&query={clean_sym}"
-            resp = requests.get(url, headers=self._HEADERS, timeout=4)
+            resp = self._http_get(url, timeout=4)
             if resp.status_code == 200:
                 data = resp.json()
                 for item in data.get("content", []):
@@ -142,7 +158,7 @@ class GrowwOptionsService:
             url += f"?expiry={expiry}"
 
         try:
-            resp = requests.get(url, headers=self._HEADERS, timeout=5)
+            resp = self._http_get(url, timeout=5)
             if resp.status_code == 200:
                 data = resp.json()
                 self._CHAIN_CACHE[cache_key] = (now, data)
@@ -242,10 +258,12 @@ class GrowwOptionsService:
             if strike <= 0:
                 continue
 
-            ce_ltp = round(float(ce.get("ltp") or 0.0), 2)
-            pe_ltp = round(float(pe.get("ltp") or 0.0), 2)
-            ce_oi = int(ce.get("openInterest") or 0)
-            pe_oi = int(pe.get("openInterest") or 0)
+            ce_ltp = round(float(ce.get("ltp") or ce.get("close") or 0.0), 2)
+            pe_ltp = round(float(pe.get("ltp") or pe.get("close") or 0.0), 2)
+            ce_oi = int(ce.get("openInterest") or 0) * lot_size
+            pe_oi = int(pe.get("openInterest") or 0) * lot_size
+            ce_chg_pct = round(float(ce.get("dayChangePerc") or 0.0), 2) if ce.get("dayChangePerc") is not None else None
+            pe_chg_pct = round(float(pe.get("dayChangePerc") or 0.0), 2) if pe.get("dayChangePerc") is not None else None
             ce_vol = int(ce.get("volume") or 0)
             pe_vol = int(pe.get("volume") or 0)
 
@@ -253,6 +271,8 @@ class GrowwOptionsService:
                 "strike": strike,
                 "ce_premium": ce_ltp,
                 "pe_premium": pe_ltp,
+                "ce_change_pct": ce_chg_pct,
+                "pe_change_pct": pe_chg_pct,
                 "ce_oi": ce_oi,
                 "pe_oi": pe_oi,
                 "ce_vol": ce_vol,
@@ -284,6 +304,8 @@ class GrowwOptionsService:
                 "strike": s["strike"],
                 "ce_premium": s["ce_premium"],
                 "pe_premium": s["pe_premium"],
+                "ce_change_pct": s.get("ce_change_pct"),
+                "pe_change_pct": s.get("pe_change_pct"),
                 "ce_tag": ce_tag,
                 "pe_tag": pe_tag,
                 "is_atm": is_atm,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 import pandas as pd
 
 
@@ -87,31 +88,59 @@ def rb_knox_divergence(
     rsi_arr = rsi.to_numpy(dtype=float, copy=False)
 
     start_idx = max(mom_period + 5, 20)
+    if n <= start_idx or look_back <= 1 or mom_period < 1:
+        return pd.DataFrame(
+            {
+                "rsi": rsi,
+                "momentum": momentum,
+                "buy_signal": buy_signal,
+                "sell_signal": sell_signal,
+            },
+            index=ohlc.index,
+        )
+
+    valid_mom = ~np.isnan(mom_arr)
+    ob_mask = (rsi_arr >= rsi_ob) & valid_mom
+    os_mask = (rsi_arr <= rsi_os) & valid_mom
+
+    h_pad = np.concatenate([np.full(mom_period, -np.inf), np.where(np.isnan(high_arr), -np.inf, high_arr)])
+    l_pad = np.concatenate([np.full(mom_period, np.inf), np.where(np.isnan(low_arr), np.inf, low_arr)])
+    recent_high_max = sliding_window_view(h_pad[:-1], mom_period).max(axis=1)[:n]
+    recent_low_min = sliding_window_view(l_pad[:-1], mom_period).min(axis=1)[:n]
+
     for i in range(start_idx, n):
-        w_start = max(0, i - look_back)
-        w_end = i - 1
-        if w_end <= w_start:
+        if not valid_mom[i]:
             continue
+        w_start = max(0, i - look_back)
+        hi = high_arr[i]
+        lo = low_arr[i]
+        mi = mom_arr[i]
 
-        # 1. Bearish Knoxville Divergence:
-        ob_indices = np.where((rsi_arr[w_start:w_end] >= rsi_ob) & (~np.isnan(mom_arr[w_start:w_end])))[0] + w_start
-        if len(ob_indices) > 0:
-            past_ob_high = np.nanmax(high_arr[ob_indices])
-            past_ob_mom = np.nanmax(mom_arr[ob_indices])
-            if high_arr[i] > past_ob_high and mom_arr[i] < past_ob_mom:
-                recent_high_max = np.nanmax(high_arr[max(0, i - mom_period):i])
-                if high_arr[i] >= recent_high_max:
+        # Bearish Divergence: new high since overbought bar j with lower momentum than that same bar j
+        if not np.isnan(hi) and hi >= recent_high_max[i]:
+            running_max = hi
+            for j in range(i - 1, w_start - 1, -1):
+                hj = high_arr[j]
+                if not np.isnan(hj) and hj >= running_max:
+                    running_max = hj
+                    if hj > hi:
+                        break
+                if j <= i - 2 and ob_mask[j] and hi > hj and mi < mom_arr[j]:
                     sell_signal[i] = True
+                    break
 
-        # 2. Bullish Knoxville Divergence:
-        os_indices = np.where((rsi_arr[w_start:w_end] <= rsi_os) & (~np.isnan(mom_arr[w_start:w_end])))[0] + w_start
-        if len(os_indices) > 0:
-            past_os_low = np.nanmin(low_arr[os_indices])
-            past_os_mom = np.nanmin(mom_arr[os_indices])
-            if low_arr[i] < past_os_low and mom_arr[i] > past_os_mom:
-                recent_low_min = np.nanmin(low_arr[max(0, i - mom_period):i])
-                if low_arr[i] <= recent_low_min:
+        # Bullish Divergence: new low since oversold bar j with higher momentum than that same bar j
+        if not np.isnan(lo) and lo <= recent_low_min[i]:
+            running_min = lo
+            for j in range(i - 1, w_start - 1, -1):
+                lj = low_arr[j]
+                if not np.isnan(lj) and lj <= running_min:
+                    running_min = lj
+                    if lj < lo:
+                        break
+                if j <= i - 2 and os_mask[j] and lo < lj and mi > mom_arr[j]:
                     buy_signal[i] = True
+                    break
 
     return pd.DataFrame(
         {

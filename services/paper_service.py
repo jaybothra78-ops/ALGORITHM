@@ -25,28 +25,135 @@ class PaperTradingService:
     """Comprehensive Paper Trading & Virtual Portfolio Manager for Equity & Options."""
 
     _LTP_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-    _LTP_TTL: float = 15.0  # Cache real-time quotes for 15 seconds to eliminate yfinance synchronous latency
+    _LTP_TTL: float = 15.0  # Cache NSE/BSE equity quotes for 15s
+    _MCX_LTP_TTL: float = 5.0  # Fresh 5s cache for MCX live commodities
+    FUTURES_MARGIN_RATE: float = 0.05  # 5% paper margin for leveraged Futures (20x, true INR tick P&L)
+
+    @classmethod
+    def _position_margin_cost(cls, inst_type: str, entry_price: float, quantity: int) -> float:
+        """Compute capital locked (full value for Cash/Option Buy, 5% margin for Futures)."""
+        rate = cls.FUTURES_MARGIN_RATE if str(inst_type).upper() == "FUTURE" else 1.0
+        return round(float(entry_price) * int(quantity) * rate, 2)
+
+    @staticmethod
+    def _normalize_symbol(symbol: str) -> tuple[str, str | None, str]:
+        """Return (bare_symbol, exchange_hint, storage_symbol) for NSE/BSE/MCX tickers."""
+        raw = symbol.strip().upper()
+        exchange_hint: str | None = None
+        if raw.startswith("BSE:"):
+            exchange_hint = "BSE"
+            raw = raw[4:].strip()
+        elif raw.startswith("NSE:"):
+            exchange_hint = "NSE"
+            raw = raw[4:].strip()
+        elif raw.startswith("MCX:"):
+            exchange_hint = "MCX"
+            raw = raw[4:].strip()
+
+        if raw.endswith(".BO"):
+            exchange_hint = exchange_hint or "BSE"
+            raw = raw[:-3].strip()
+        elif raw.endswith(".NS"):
+            exchange_hint = exchange_hint or "NSE"
+            raw = raw[:-3].strip()
+
+        if raw.endswith("1!"):
+            exchange_hint = exchange_hint or "MCX"
+            raw = raw[:-2].strip()
+        if " FUT" in raw:
+            raw = raw.split(" FUT", 1)[0].strip()
+
+        for suffix in ("-EQ", "-BE"):
+            if raw.endswith(suffix):
+                raw = raw[:-len(suffix)].strip()
+
+        storage_sym = f"BSE:{raw}" if exchange_hint == "BSE" and raw else raw
+        return raw, exchange_hint, storage_sym
 
     @classmethod
     def get_live_ltp(cls, symbol: str) -> dict[str, Any]:
-        """Fetch exact real-time Last Traded Price (LTP) from NSE/BSE feeds with TTL caching."""
-        clean_sym = symbol.strip().upper()
-        for prefix in ("NSE:", "BSE:"):
-            if clean_sym.startswith(prefix):
-                clean_sym = clean_sym[len(prefix):].strip()
-        for suffix in (".NS", ".BO", "-EQ", "-BE"):
-            if clean_sym.endswith(suffix):
-                clean_sym = clean_sym[:-len(suffix)].strip()
+        """Fetch exact real-time Last Traded Price (LTP) from NSE/BSE/global feeds with TTL caching."""
+        clean_sym, exchange_hint, storage_sym = cls._normalize_symbol(symbol)
+        cache_key = storage_sym or clean_sym
 
         now = time.time()
 
-        # 1. Check in-memory TTL cache first (< 0.1ms)
-        if clean_sym in cls._LTP_CACHE:
-            cached_time, cached_val = cls._LTP_CACHE[clean_sym]
-            if now - cached_time < cls._LTP_TTL:
-                return dict(cached_val)
+        if not clean_sym:
+            return {
+                "symbol": clean_sym,
+                "ticker": "",
+                "ltp": 0.0,
+                "previous_close": 0.0,
+                "change": 0.0,
+                "change_pct": 0.0,
+                "source": "Invalid Symbol",
+                "timestamp": now,
+            }
 
-        # 2. Priority 1: Direct Real-Time NSE Live Feed (matches Sensibull / Kite tick-for-tick)
+        from services.upstox_feed import UpstoxPublicFeed
+        is_mcx = exchange_hint == "MCX" or UpstoxPublicFeed.is_mcx_symbol(clean_sym)
+        ttl = cls._MCX_LTP_TTL if is_mcx else cls._LTP_TTL
+
+        # 1. Check in-memory TTL cache first (< 0.1ms)
+        for ck in (cache_key, clean_sym):
+            if ck in cls._LTP_CACHE:
+                cached_time, cached_val = cls._LTP_CACHE[ck]
+                if now - cached_time < ttl:
+                    return dict(cached_val)
+
+        # 1B. Priority 0: Real-Time Indian MCX Feed (Upstox Public 1m Intraday + Futures Master)
+        if is_mcx:
+            try:
+                q_mcx = UpstoxPublicFeed.get_instance().fetch_live_quote(clean_sym)
+                if q_mcx and float(q_mcx.get("ltp") or 0.0) > 0:
+                    ltp_m = float(q_mcx["ltp"])
+                    chg_pts_m = float(q_mcx.get("change_pts") or 0.0)
+                    chg_pct_m = float(q_mcx.get("change_pct") or 0.0)
+                    prev_m = round(ltp_m - chg_pts_m, 2)
+                    spec_m = UpstoxPublicFeed.get_instance().get_mcx_future_spec(clean_sym)
+                    res = {
+                        "symbol": clean_sym,
+                        "ticker": spec_m.get("trading_symbol") or f"MCX:{clean_sym}1!",
+                        "exchange": "MCX",
+                        "ltp": round(ltp_m, 2),
+                        "previous_close": prev_m,
+                        "change": round(chg_pts_m, 2),
+                        "change_pct": round(chg_pct_m, 2),
+                        "lot_size": spec_m.get("lot_size", 1),
+                        "expiry_date": spec_m.get("expiry_date"),
+                        "source": "Upstox Live MCX Feed",
+                        "timestamp": now,
+                    }
+                    cls._LTP_CACHE[clean_sym] = (now, res)
+                    return dict(res)
+            except Exception as exc:
+                from core.logging import logger
+                logger.debug(f"Upstox MCX LTP fetch error for {clean_sym}: {exc}")
+
+            # Fallback to running MCX scanner live quote cache if Upstox transient error
+            try:
+                from services.mcx_scanner import MCXKnoxvilleScanner
+                sc_q = MCXKnoxvilleScanner.get_instance().get_live_quote(clean_sym)
+                if sc_q and float(sc_q.get("ltp") or 0.0) > 0:
+                    ltp_s = float(sc_q["ltp"])
+                    chg_s = float(sc_q.get("change_pts") or 0.0)
+                    res = {
+                        "symbol": clean_sym,
+                        "ticker": f"MCX:{clean_sym}1!",
+                        "exchange": "MCX",
+                        "ltp": round(ltp_s, 2),
+                        "previous_close": round(ltp_s - chg_s, 2),
+                        "change": round(chg_s, 2),
+                        "change_pct": round(float(sc_q.get("change_pct") or 0.0), 2),
+                        "source": "MCX Scanner Live Cache",
+                        "timestamp": now,
+                    }
+                    cls._LTP_CACHE[clean_sym] = (now, res)
+                    return dict(res)
+            except Exception:
+                pass
+
+        # 2. Priority 1: Direct Real-Time NSE/BSE Live Feed
         try:
             if clean_sym in ("NIFTY", "NIFTY50", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"):
                 from services.groww_service import GrowwOptionsService
@@ -59,7 +166,7 @@ class PaperTradingService:
                         chg = float(lp.get("dayChange") or (val - close))
                         pct = float(lp.get("dayChangePerc") or 0.0)
                         res = {
-                            "symbol": clean_sym,
+                            "symbol": cache_key,
                             "ticker": f"^{clean_sym}",
                             "ltp": round(val, 2),
                             "previous_close": round(close, 2),
@@ -68,11 +175,12 @@ class PaperTradingService:
                             "source": "NSE Real-Time Live Feed",
                             "timestamp": now,
                         }
-                        cls._LTP_CACHE[clean_sym] = (now, res)
+                        cls._LTP_CACHE[cache_key] = (now, res)
                         return dict(res)
             elif clean_sym != "SENSEX":
                 import requests
-                for ex in ("NSE", "BSE"):
+                exchanges = ("BSE", "NSE") if exchange_hint == "BSE" else ("NSE", "BSE")
+                for ex in exchanges:
                     url = f"https://groww.in/v1/api/stocks_data/v1/accord_points/exchange/{ex}/segment/CASH/latest_prices_ohlc/{clean_sym}"
                     r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=3)
                     if r.status_code == 200:
@@ -84,8 +192,8 @@ class PaperTradingService:
                             chg = float(d.get("dayChange") or (ltp - close))
                             pct = round((chg / close) * 100.0, 2) if close > 0 else 0.0
                             res = {
-                                "symbol": clean_sym,
-                                "ticker": f"{clean_sym}.{ 'BO' if ex == 'BSE' else 'NS'}",
+                                "symbol": cache_key,
+                                "ticker": f"{clean_sym}.{'BO' if ex == 'BSE' else 'NS'}",
                                 "ltp": round(ltp, 2),
                                 "previous_close": round(close, 2),
                                 "change": round(chg, 2),
@@ -93,26 +201,13 @@ class PaperTradingService:
                                 "source": f"{ex} Real-Time Live Feed",
                                 "timestamp": now,
                             }
-                            cls._LTP_CACHE[clean_sym] = (now, res)
+                            cls._LTP_CACHE[cache_key] = (now, res)
                             return dict(res)
         except Exception as exc:
             logger.debug(f"Direct real-time exchange quote error for {clean_sym}: {exc}")
 
-        if len(clean_sym) < 2 or (len(clean_sym) == 2 and clean_sym not in ("LT", "MM")):
-            return {
-                "symbol": clean_sym,
-                "ticker": f"{clean_sym}.NS",
-                "ltp": 0.0,
-                "previous_close": 0.0,
-                "change": 0.0,
-                "change_pct": 0.0,
-                "source": "Invalid Symbol",
-                "timestamp": now,
-            }
-
-        # 3. Fallback to Yahoo Finance (delayed)
+        # 3. Fallback to Yahoo Finance (handles any NSE, BSE, or global symbol)
         import yfinance as yf
-        # Handle index ticker and demerged mapping for Yahoo Finance
         if clean_sym in ("NIFTY", "NIFTY50"):
             ticker_candidates = ["^NSEI", "NIFTYBEES.NS"]
         elif clean_sym == "BANKNIFTY":
@@ -123,6 +218,8 @@ class PaperTradingService:
             ticker_candidates = ["^BSESN"]
         elif clean_sym == "TATAMOTORS":
             ticker_candidates = ["TMPV.NS", "TMCV.NS", "TATAMOTORS.NS"]
+        elif exchange_hint == "BSE":
+            ticker_candidates = [f"{clean_sym}.BO", f"{clean_sym}.NS", clean_sym]
         else:
             ticker_candidates = [
                 f"{clean_sym}.NS",
@@ -170,31 +267,36 @@ class PaperTradingService:
                     change_pct = round(float((change / prev_close) * 100.0), 2) if prev_close > 0 else 0.0
 
                     res = {
-                        "symbol": clean_sym,
+                        "symbol": cache_key,
                         "ticker": ticker_str,
                         "ltp": round(float(price), 2),
                         "previous_close": round(float(prev_close), 2),
                         "change": change,
                         "change_pct": change_pct,
-                        "source": "NSE Real-Time Market Feed" if ".NS" in ticker_str or "^" in ticker_str else "BSE Market Feed",
+                        "source": "NSE Real-Time Market Feed" if ".NS" in ticker_str or "^" in ticker_str else ("BSE Market Feed" if ".BO" in ticker_str else "Global Market Feed"),
                         "timestamp": now,
                     }
-                    cls._LTP_CACHE[clean_sym] = (now, res)
+                    cls._LTP_CACHE[cache_key] = (now, res)
                     return dict(res)
             except Exception:
                 continue
 
-        # Fallback to local universe cache if network fails
+        # Fallback to local OHLC cache if network fails
         cached = MarketDataProvider._CACHE.get("ohlc_data", {})
-        if clean_sym in cached and not cached[clean_sym].empty:
-            df_c = cached[clean_sym]
+        if not cached:
+            MarketDataProvider.load_disk_cache()
+            cached = MarketDataProvider._CACHE.get("ohlc_data", {})
+        df_c = cached.get(cache_key)
+        if df_c is None or df_c.empty:
+            df_c = cached.get(clean_sym)
+        if df_c is not None and not df_c.empty:
             p = float(df_c["Close"].iloc[-1])
             prev_p = float(df_c["Close"].iloc[-2]) if len(df_c) > 1 else p
             change = round(p - prev_p, 2)
             change_pct = round((change / prev_p) * 100.0, 2) if prev_p > 0 else 0.0
             res = {
-                "symbol": clean_sym,
-                "ticker": f"{clean_sym}.NS",
+                "symbol": cache_key,
+                "ticker": f"{clean_sym}.{'BO' if exchange_hint == 'BSE' else 'NS'}",
                 "ltp": round(p, 2),
                 "previous_close": round(prev_p, 2),
                 "change": change,
@@ -202,34 +304,14 @@ class PaperTradingService:
                 "source": "Cached Daily Close",
                 "timestamp": now,
             }
-            cls._LTP_CACHE[clean_sym] = (now, res)
-            return dict(res)
-
-        data_map = MarketDataProvider.get_universe_ohlc([clean_sym])
-        if clean_sym in data_map and not data_map[clean_sym].empty:
-            df_c = data_map[clean_sym]
-            p = float(df_c["Close"].iloc[-1])
-            prev_p = float(df_c["Close"].iloc[-2]) if len(df_c) > 1 else p
-            change = round(p - prev_p, 2)
-            change_pct = round((change / prev_p) * 100.0, 2) if prev_p > 0 else 0.0
-            res = {
-                "symbol": clean_sym,
-                "ticker": f"{clean_sym}.NS",
-                "ltp": round(p, 2),
-                "previous_close": round(prev_p, 2),
-                "change": change,
-                "change_pct": change_pct,
-                "source": "Cached Daily Close",
-                "timestamp": now,
-            }
-            cls._LTP_CACHE[clean_sym] = (now, res)
+            cls._LTP_CACHE[cache_key] = (now, res)
             return dict(res)
 
         # Default fallback for index if offline
         default_p = 25000.0 if clean_sym in ("NIFTY", "NIFTY50") else (51500.0 if clean_sym == "BANKNIFTY" else 100.0)
         res = {
-            "symbol": clean_sym,
-            "ticker": f"{clean_sym}.NS",
+            "symbol": cache_key,
+            "ticker": f"{clean_sym}.{'BO' if exchange_hint == 'BSE' else 'NS'}",
             "ltp": default_p,
             "previous_close": default_p,
             "change": 0.0,
@@ -237,7 +319,7 @@ class PaperTradingService:
             "source": "Default Fallback",
             "timestamp": now,
         }
-        cls._LTP_CACHE[clean_sym] = (now, res)
+        cls._LTP_CACHE[cache_key] = (now, res)
         return dict(res)
 
     @classmethod
@@ -247,13 +329,31 @@ class PaperTradingService:
         return float(data.get("ltp", 100.0))
 
     @classmethod
+    def get_mcx_future_spec(cls, symbol: str, expiry_date: str | None = None) -> dict[str, Any]:
+        """Return MCX Futures contract metadata (lot multiplier, expiries, 5% margin rate, and live LTP)."""
+        from services.upstox_feed import UpstoxPublicFeed
+
+        clean_sym, _, _ = cls._normalize_symbol(symbol)
+        feed = UpstoxPublicFeed.get_instance()
+        spec = feed.get_mcx_future_spec(clean_sym, expiry_date=expiry_date)
+        quote = cls.get_live_ltp(f"MCX:{clean_sym}")
+        spec["ltp"] = quote.get("ltp", 0.0)
+        spec["previous_close"] = quote.get("previous_close", 0.0)
+        spec["change"] = quote.get("change", 0.0)
+        spec["change_pct"] = quote.get("change_pct", 0.0)
+        spec["source"] = quote.get("source", "Upstox Live MCX Feed")
+        spec["margin_rate"] = cls.FUTURES_MARGIN_RATE
+        return spec
+
+    @classmethod
     def get_option_strikes(cls, symbol: str, expiry_date: str | None = None) -> dict[str, Any]:
         """Fetch spot price and standard strike list for Options trading with accurate DTE."""
+        clean_sym, _, _ = cls._normalize_symbol(symbol)
         spot_data = cls.get_live_ltp(symbol)
         spot_price = spot_data["ltp"]
-        exp_info = OptionsPricingService.resolve_expiry_date(expiry_date, symbol)
+        exp_info = OptionsPricingService.resolve_expiry_date(expiry_date, clean_sym)
         resolved_date = exp_info["date"]
-        strikes_data = OptionsPricingService.get_option_strikes(symbol, spot_price, expiry_date_str=resolved_date)
+        strikes_data = OptionsPricingService.get_option_strikes(clean_sym, spot_price, expiry_date_str=resolved_date)
         strikes_data["spot_quote"] = spot_data
         strikes_data["resolved_expiry"] = exp_info
         return strikes_data
@@ -267,9 +367,9 @@ class PaperTradingService:
         expiry_date: str | None = None,
         days_to_expiry: float | None = None,
     ) -> dict[str, Any]:
-        """Calculate real-time Call or Put option premium and Greeks based on underlying spot and exact expiry."""
-        clean_sym = symbol.strip().upper()
-        spot_data = cls.get_live_ltp(clean_sym)
+        """Calculate real-time Call or Put option premium and Greeks for NSE & MCX contracts."""
+        clean_sym, exchange_hint, _ = cls._normalize_symbol(symbol)
+        spot_data = cls.get_live_ltp(symbol)
         spot = spot_data["ltp"]
 
         # If strike is missing, negative, or zero, automatically calculate nearest ATM strike
@@ -294,25 +394,43 @@ class PaperTradingService:
         display_sym = f"{clean_sym} {int(strike) if strike.is_integer() else strike} {option_type.upper()}"
         lot_size = OptionsPricingService.get_lot_size(clean_sym)
 
-        # 1. Check Groww live market options feed
+        # 1. Check live market options feed (MCX via Upstox Public v3 or NSE via Groww)
         live_premium = None
         source_lbl = None
 
-        try:
-            from services.groww_service import GrowwOptionsService
-            groww_quote = GrowwOptionsService.get_instance().get_live_option_quote(clean_sym, strike, option_type, resolved_date_str)
-            if groww_quote and groww_quote.get("ltp", 0.0) > 0:
-                live_premium = groww_quote["ltp"]
-                source_lbl = f"⚡ {groww_quote['source']}"
-                if groww_quote.get("lot_size"):
-                    lot_size = groww_quote["lot_size"]
-        except Exception as exc:
-            logger.debug(f"Groww quote error for {clean_sym}: {exc}")
+        from services.upstox_feed import UpstoxPublicFeed
+        if exchange_hint == "MCX" or UpstoxPublicFeed.is_mcx_symbol(clean_sym):
+            try:
+                mcx_q = UpstoxPublicFeed.get_instance().get_mcx_option_quote(
+                    clean_sym, strike, option_type, resolved_date_str
+                )
+                if mcx_q and mcx_q.get("ltp", 0.0) > 0:
+                    live_premium = float(mcx_q["ltp"])
+                    source_lbl = f"⚡ {mcx_q['source']}"
+                    if mcx_q.get("lot_size"):
+                        lot_size = int(mcx_q["lot_size"])
+                    if mcx_q.get("strike_price"):
+                        strike = float(mcx_q["strike_price"])
+                    if mcx_q.get("tradingsymbol"):
+                        display_sym = mcx_q["tradingsymbol"]
+            except Exception as exc:
+                from core.logging import logger
+                logger.debug(f"Upstox MCX option quote error for {clean_sym}: {exc}")
+        else:
+            try:
+                from services.groww_service import GrowwOptionsService
+                groww_quote = GrowwOptionsService.get_instance().get_live_option_quote(clean_sym, strike, option_type, resolved_date_str)
+                if groww_quote and groww_quote.get("ltp", 0.0) > 0:
+                    live_premium = groww_quote["ltp"]
+                    source_lbl = f"⚡ {groww_quote['source']}"
+                    if groww_quote.get("lot_size"):
+                        lot_size = groww_quote["lot_size"]
+            except Exception as exc:
+                from core.logging import logger
+                logger.debug(f"Groww quote error for {clean_sym}: {exc}")
 
-        # 2. Fallback to Black-Scholes Analytical Model
         if not live_premium or live_premium <= 0:
-            live_premium = bsm["premium"]
-            source_lbl = f"Black-Scholes Live Model ({spot_data['source']})"
+            raise ValueError(f"Live option quote unavailable for {display_sym}")
 
         # Calculate exact intrinsic and time value based on actual market premium
         opt_upper = option_type.upper()
@@ -345,7 +463,10 @@ class PaperTradingService:
     @classmethod
     def place_order(cls, request: PaperOrderRequest, user_id: int = 1) -> dict[str, Any]:
         """Place a new paper order (Equity or Options) and deduct capital for the specific user."""
-        symbol = request.symbol.strip().upper()
+        _, _, normalized_sym = cls._normalize_symbol(request.symbol)
+        symbol = normalized_sym or request.symbol.strip().upper()
+        if not symbol:
+            raise ValueError("Stock symbol is required")
         inst_type = request.instrument_type.value if hasattr(request.instrument_type, "value") else str(request.instrument_type)
         
         account = PaperRepository.get_account(user_id=user_id)
@@ -413,6 +534,78 @@ class PaperTradingService:
                 "side": trade_data["side"],
                 "quantity": total_quantity,
                 "entry_price": trade_data["entry_price"],
+                "target_price": target,
+                "stop_loss_price": sl,
+                "remaining_cash": new_cash,
+            }
+
+        elif inst_type == "FUTURE":
+            from services.upstox_feed import UpstoxPublicFeed
+
+            is_mcx = UpstoxPublicFeed.is_mcx_symbol(symbol)
+            spec = UpstoxPublicFeed.get_instance().get_mcx_future_spec(symbol, request.expiry_date) if is_mcx else {}
+            default_lot = int(spec.get("lot_size") or 1)
+            lot_size = (
+                request.lot_size
+                if ("lot_size" in request.model_fields_set and request.lot_size > 0)
+                else default_lot
+            )
+            contracts = max(1, request.contracts or 1)
+            total_quantity = contracts * lot_size
+
+            entry_price = request.entry_price if (request.entry_price and request.entry_price > 0) else cls.get_live_price(symbol)
+            if entry_price <= 0:
+                raise ValueError(f"Invalid entry price for {symbol}")
+
+            margin_required = cls._position_margin_cost("FUTURE", entry_price, total_quantity)
+            if margin_required > cash:
+                raise ValueError(
+                    f"Insufficient margin balance. Required ({int(cls.FUTURES_MARGIN_RATE * 100)}%): "
+                    f"₹{margin_required:,.2f}, Available: ₹{cash:,.2f}"
+                )
+
+            side_val = request.side.value if hasattr(request.side, "value") else str(request.side)
+            target = request.target_price or round(entry_price * (1.02 if side_val == "BUY" else 0.98), 2)
+            sl = request.stop_loss_price or round(entry_price * (0.99 if side_val == "BUY" else 1.01), 2)
+            expiry = request.expiry_date or spec.get("expiry_date")
+            display_symbol = spec.get("trading_symbol") or f"{symbol} FUT"
+
+            trade_data = {
+                "symbol": symbol,
+                "display_symbol": display_symbol,
+                "instrument_type": "FUTURE",
+                "option_type": None,
+                "strike_price": None,
+                "expiry_date": expiry,
+                "lot_size": lot_size,
+                "contracts": contracts,
+                "side": side_val,
+                "quantity": total_quantity,
+                "entry_price": round(entry_price, 2),
+                "target_price": target,
+                "stop_loss_price": sl,
+                "strategy": request.strategy or "MCX Futures",
+                "notes": request.notes or "",
+            }
+
+            trade_id = PaperRepository.create_trade(trade_data, user_id=user_id)
+            new_cash = cash - margin_required
+            PaperRepository.update_cash_balance(new_cash, user_id=user_id)
+
+            return {
+                "success": True,
+                "position_id": trade_id,
+                "symbol": symbol,
+                "display_symbol": display_symbol,
+                "instrument_type": "FUTURE",
+                "expiry_date": expiry,
+                "lot_size": lot_size,
+                "contracts": contracts,
+                "side": side_val,
+                "quantity": total_quantity,
+                "entry_price": trade_data["entry_price"],
+                "margin_used": margin_required,
+                "notional_value": round(entry_price * total_quantity, 2),
                 "target_price": target,
                 "stop_loss_price": sl,
                 "remaining_cash": new_cash,
@@ -489,19 +682,21 @@ class PaperTradingService:
             if request.exit_price and request.exit_price > 0:
                 exit_price = request.exit_price
             else:
-                opt_info = cls.get_option_price(symbol, opt_type, strike, expiry)
-                exit_price = opt_info["premium"]
+                try:
+                    opt_info = cls.get_option_price(symbol, opt_type, strike, expiry)
+                    exit_price = opt_info["premium"]
+                except Exception:
+                    exit_price = entry_price
         else:
             exit_price = request.exit_price or cls.get_live_price(symbol)
 
+        margin_locked = cls._position_margin_cost(inst_type, entry_price, qty)
         if side == "BUY":
             pnl_amount = (exit_price - entry_price) * qty
-            pnl_pct = ((exit_price - entry_price) / entry_price) * 100.0 if entry_price > 0 else 0.0
-            return_cash = (entry_price * qty) + pnl_amount
         else:
             pnl_amount = (entry_price - exit_price) * qty
-            pnl_pct = ((entry_price - exit_price) / entry_price) * 100.0 if entry_price > 0 else 0.0
-            return_cash = (entry_price * qty) + pnl_amount
+        pnl_pct = (pnl_amount / margin_locked) * 100.0 if margin_locked > 0 else 0.0
+        return_cash = margin_locked + pnl_amount
 
         success = PaperRepository.close_trade(
             position_id=pos["id"],
@@ -546,7 +741,7 @@ class PaperTradingService:
         new_qty = old_qty
         new_contracts = old_contracts
 
-        if inst_type == "OPTION":
+        if inst_type in ("OPTION", "FUTURE"):
             if request.contracts is not None and request.contracts > 0:
                 new_contracts = request.contracts
                 new_qty = new_contracts * lot_size
@@ -564,7 +759,7 @@ class PaperTradingService:
 
         if new_qty != old_qty:
             qty_diff = new_qty - old_qty
-            cost_diff = qty_diff * entry_price
+            cost_diff = cls._position_margin_cost(inst_type, entry_price, new_qty) - cls._position_margin_cost(inst_type, entry_price, old_qty)
 
             if qty_diff > 0:
                 # Sizing up: requires additional capital
@@ -632,14 +827,19 @@ class PaperTradingService:
             qty = p["quantity"]
             entry_p = p["entry_price"]
             side = p["side"]
-            invested = entry_p * qty
+            invested = cls._position_margin_cost(inst_type, entry_p, qty)
+            notional = round(entry_p * qty, 2)
+            margin_rate = cls.FUTURES_MARGIN_RATE if inst_type == "FUTURE" else 1.0
 
             if inst_type == "OPTION":
                 opt_type = p.get("option_type") or "CE"
                 strike = p.get("strike_price") or 0.0
                 expiry = p.get("expiry_date")
-                opt_info = cls.get_option_price(sym, opt_type, strike, expiry)
-                live_p = opt_info["premium"]
+                try:
+                    opt_info = cls.get_option_price(sym, opt_type, strike, expiry)
+                    live_p = opt_info["premium"]
+                except Exception:
+                    live_p = entry_p
                 display_symbol = p.get("display_symbol") or f"{sym} {strike} {opt_type}"
             else:
                 live_p = cls.get_live_price(sym)
@@ -647,10 +847,9 @@ class PaperTradingService:
 
             if side == "BUY":
                 u_pnl = (live_p - entry_p) * qty
-                u_pct = ((live_p - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
             else:
                 u_pnl = (entry_p - live_p) * qty
-                u_pct = ((entry_p - live_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
+            u_pct = (u_pnl / invested) * 100.0 if invested > 0 else 0.0
 
             positions.append(
                 PaperPosition(
@@ -673,6 +872,8 @@ class PaperTradingService:
                     notes=p.get("notes") or "",
                     entry_time=p["entry_time"],
                     invested_amount=round(invested, 2),
+                    notional_value=notional,
+                    margin_rate=margin_rate,
                     unrealized_pnl=round(u_pnl, 2),
                     unrealized_pnl_pct=round(u_pct, 2),
                 )

@@ -21,7 +21,7 @@ class ScannerEngine:
     _LOOKBACK_CACHE: dict[str, Any] = {}
 
     @classmethod
-    def run_daily_scan(cls, strategy_name: str = "RSI") -> ScanResponse:
+    def run_daily_scan(cls, strategy_name: str = "RSI", force_refresh: bool = True) -> ScanResponse:
         """Run daily scan across all active universe symbols and persist newly confirmed signals."""
         universe = load_universe()
         if not universe:
@@ -33,7 +33,7 @@ class ScannerEngine:
         strategies = ["RSI", "RB_KnoxDiv", "SMA_200"] if strategy_name.upper() in ("ALL", "*", "") else [strategy_name]
 
         all_symbols = list(universe.keys())
-        ohlc_by_symbol = MarketDataProvider.get_universe_ohlc(all_symbols)
+        ohlc_by_symbol = MarketDataProvider.get_universe_ohlc(all_symbols, force_refresh=force_refresh)
 
         for symbol, memberships in universe.items():
             if symbol not in ohlc_by_symbol:
@@ -72,6 +72,7 @@ class ScannerEngine:
                 except Exception as exc:
                     errors.append({"symbol": symbol, "strategy": strat, "error": str(exc)})
 
+        cls._LOOKBACK_CACHE.clear()
         return ScanResponse(
             scan_date=scan_date_str,
             strategy=strategy_name,
@@ -92,13 +93,29 @@ class ScannerEngine:
         force_refresh: bool = False,
         user_id: int | None = None,
     ) -> LookbackResponse:
-        """Perform high-speed lookback screening with in-memory caching isolated per user."""
+        """Perform high-speed lookback screening with freshness-aware in-memory caching isolated per user."""
         clean_sym = symbol.strip().upper() if symbol else None
         cache_key = f"{user_id or 0}_{lookback_days}_{rsi_length}_{index_filter}_{signal_filter}_{clean_sym}_{include_neutral}"
-        if not force_refresh and cache_key in cls._LOOKBACK_CACHE:
-            cached_data, timestamp = cls._LOOKBACK_CACHE[cache_key]
-            if time.time() - timestamp < settings.CACHE_TTL_SECONDS:
-                return cached_data
+        expected_date = MarketDataProvider._expected_latest_market_date()
+        current_version = MarketDataProvider.get_cache_version()
+        effective_ttl = (
+            MarketDataProvider._LIVE_MARKET_REFRESH_SECONDS
+            if MarketDataProvider._is_nse_market_hours()
+            else settings.CACHE_TTL_SECONDS
+        )
+
+        if force_refresh:
+            cls._LOOKBACK_CACHE.clear()
+        elif cache_key in cls._LOOKBACK_CACHE and current_version > 0:
+            cached_entry = cls._LOOKBACK_CACHE[cache_key]
+            if len(cached_entry) == 4:
+                cached_data, timestamp, cached_version, cached_expected_date = cached_entry
+                if (
+                    time.time() - timestamp < effective_ttl
+                    and cached_version == current_version
+                    and cached_expected_date == expected_date
+                ):
+                    return cached_data
 
         universe = load_universe(user_id=user_id)
         if clean_sym:
@@ -150,17 +167,23 @@ class ScannerEngine:
                         continue
                 flagged_items.append(item)
 
-
+        latest_market_date = MarketDataProvider.get_latest_cached_bar_date(list(ohlc_data.keys()))
         response = LookbackResponse(
             lookback_days=lookback_days,
             rsi_length=rsi_length,
             total_scanned=len(filtered_universe),
             total_flagged=len(flagged_items),
             items=flagged_items,
+            latest_market_date=latest_market_date,
             timestamp=time.time(),
         )
 
-        cls._LOOKBACK_CACHE[cache_key] = (response, time.time())
+        cls._LOOKBACK_CACHE[cache_key] = (
+            response,
+            time.time(),
+            MarketDataProvider.get_cache_version(),
+            expected_date,
+        )
         return response
 
     @staticmethod

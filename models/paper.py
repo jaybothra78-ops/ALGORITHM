@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class InstrumentType(str, Enum):
     EQUITY = "EQUITY"
     OPTION = "OPTION"
+    FUTURE = "FUTURE"
 
 
 class OptionType(str, Enum):
@@ -29,12 +30,12 @@ class PositionStatus(str, Enum):
 class PaperOrderRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    symbol: str = Field(..., description="Stock or Index ticker (e.g. TVSMOTOR, RELIANCE, NIFTY)")
-    instrument_type: InstrumentType = Field(default=InstrumentType.EQUITY, description="EQUITY or OPTION")
+    symbol: str = Field(..., description="Stock, Index, or MCX Commodity ticker (e.g. TVSMOTOR, NIFTY, CRUDEOIL, GOLD, SILVER)")
+    instrument_type: InstrumentType = Field(default=InstrumentType.EQUITY, description="EQUITY, OPTION, or FUTURE")
     option_type: OptionType | None = Field(default=None, description="CE (Call) or PE (Put) if OPTION")
     strike_price: float | None = Field(default=None, description="Strike price if OPTION")
-    expiry_date: str | None = Field(default=None, description="Expiry date string (YYYY-MM-DD) if OPTION")
-    lot_size: int = Field(default=1, gt=0, description="Lot size per contract")
+    expiry_date: str | None = Field(default=None, description="Expiry date string (YYYY-MM-DD) if OPTION or FUTURE")
+    lot_size: int = Field(default=1, gt=0, description="Lot size / multiplier per contract")
     contracts: int = Field(default=1, gt=0, description="Number of lots / contracts")
 
     side: OrderSide = Field(default=OrderSide.BUY, description="BUY or SELL")
@@ -85,6 +86,8 @@ class PaperPosition(BaseModel):
     notes: str = ""
     entry_time: str
     invested_amount: float
+    notional_value: float | None = None
+    margin_rate: float | None = None
     unrealized_pnl: float
     unrealized_pnl_pct: float
 

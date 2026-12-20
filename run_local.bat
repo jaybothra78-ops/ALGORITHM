@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal EnableDelayedExpansion
 title ALGORITHM - Quantitative Trading Terminal
 color 0A
 
@@ -42,15 +42,42 @@ if exist "%APP_DIR%\.venv\Scripts\python.exe" (
     echo [OK] Using Default Python
 )
 
-:: 3. Free port 8000 if already in use
+:: 3. Free port 8000 cleanly (kill any prior server & process trees)
+powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { try { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue } catch {} }; Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*main.py*' -or $_.CommandLine -like '*uvicorn*' } | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }" >nul 2>&1
+
 for /f "tokens=5" %%p in ('netstat -aon 2^>nul ^| findstr /r ":8000.*LISTENING"') do (
-    echo Freeing occupied port 8000 (PID %%p)
-    taskkill /f /pid %%p >nul 2>&1
+    set "PID_CLEAN=%%p"
+    set "PID_CLEAN=!PID_CLEAN: =!"
+    if not "!PID_CLEAN!"=="" (
+        echo Freeing occupied port 8000 ^(PID !PID_CLEAN!^)
+        taskkill /f /t /pid !PID_CLEAN! >nul 2>&1
+    )
 )
 
+timeout /t 1 /nobreak >nul
+
+:: 4. Verify bindable port (prefer 8000; auto-fallback if Windows reserves/blocks 8000)
+set "APP_PORT="
+for /f "usebackq delims=" %%p in (`call "%PY_CMD%" -c "from core.config import resolve_local_port; print(resolve_local_port(8000))" 2^>nul`) do (
+    set "APP_PORT=%%p"
+)
+if "%APP_PORT%"=="" set "APP_PORT=8000"
+
+if not "%APP_PORT%"=="8000" (
+    echo.
+    echo [WARN] Port 8000 is blocked/reserved by Windows or an elevated process ^(WinError 10013^).
+    echo [OK]   Automatically switching to available port %APP_PORT%.
+)
+
+set "PORT=%APP_PORT%"
+
 echo.
-echo Starting web server on http://localhost:8000
-echo Opening your browser in 4 seconds
+echo Starting web server on http://localhost:%APP_PORT%
+for /f "usebackq delims=" %%u in (`call "%PY_CMD%" -c "from main import _get_lan_ipv4_addresses; print('http://' + _get_lan_ipv4_addresses()[0] + ':%APP_PORT%')" 2^>nul`) do (
+    echo Mobile Same Wi-Fi URL: %%u
+)
+echo Mobile 4G/5G Tunnel  : Run start_mobile_tunnel.bat
+echo Opening your browser once the server is ready...
 echo.
 echo *********************************************************************
 echo   IMPORTANT: KEEP THIS BLACK WINDOW OPEN!
@@ -59,10 +86,10 @@ echo   To stop the server anytime: press Ctrl+C or close this window.
 echo *********************************************************************
 echo.
 
-:: 4. Launch browser in background after 4 seconds
-start "" cmd /c "timeout /t 4 /nobreak >nul && start http://localhost:8000"
+:: 5. Open browser once server begins listening on APP_PORT
+start "" powershell -NoProfile -WindowStyle Hidden -Command "for ($i=0; $i -lt 30; $i++) { Start-Sleep -Milliseconds 500; try { $c = New-Object System.Net.Sockets.TcpClient('127.0.0.1', %APP_PORT%); $c.Close(); Start-Process 'http://localhost:%APP_PORT%'; break } catch {} }"
 
-:: 5. Run FastAPI server
+:: 6. Run FastAPI server
 "%PY_CMD%" main.py
 
 if errorlevel 1 (

@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     # OAuth / Google Authentication
     GOOGLE_CLIENT_ID: str = "1062149042763-0iqrhshqv5a5b125hkrh5h486n1aiob5.apps.googleusercontent.com"
 
+    # Zerodha Kite Connect
+    KITE_API_KEY: str = ""
+    KITE_API_SECRET: str = ""
+    KITE_ACCESS_TOKEN: str = ""
+
     # Market data settings
     DATA_PERIOD: str = "1y"
     DATA_INTERVAL: str = "1d"
@@ -50,3 +55,33 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def is_port_available(port: int) -> bool:
+    """Return True if port can be bound cleanly on localhost and 0.0.0.0 (catches WinError 10013/10048)."""
+    import socket
+    for host in ("0.0.0.0", "127.0.0.1"):
+        for reuse in (0, 1):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                if reuse:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind((host, port))
+            except OSError:
+                return False
+            finally:
+                sock.close()
+    return True
+
+
+def resolve_local_port(preferred_port: int) -> int:
+    """Return preferred_port if bindable, otherwise the first available fallback local port."""
+    candidates = [preferred_port, *range(8001, 8021), 8080, 8500]
+    seen: set[int] = set()
+    for candidate in candidates:
+        if candidate in seen or candidate <= 0:
+            continue
+        seen.add(candidate)
+        if is_port_available(candidate):
+            return candidate
+    return preferred_port

@@ -184,12 +184,12 @@ class NewsService:
         if not extracted_catalysts:
             extracted_catalysts = dyn_catalysts
         else:
-            extracted_catalysts = (extracted_catalysts + dyn_catalysts)[:4]
+            extracted_catalysts = list(dict.fromkeys(extracted_catalysts + dyn_catalysts))[:4]
 
         if not extracted_risks:
             extracted_risks = dyn_risks
         else:
-            extracted_risks = (extracted_risks + dyn_risks)[:3]
+            extracted_risks = list(dict.fromkeys(extracted_risks + dyn_risks))[:3]
 
 
         summary = (

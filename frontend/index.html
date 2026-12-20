@@ -2,12 +2,20 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#06070a">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="STRATLAB">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>STRATLAB — Institutional Quantitative Trading Terminal</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
   <script>
     // Early Authentication Gate: Bounce unauthenticated visitors immediately to /login
     (function() {
@@ -26,10 +34,13 @@
       try {
         const saved = localStorage.getItem('stratlab_theme');
         const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-        if (saved === 'dark' || (!saved && prefersDark)) {
+        const isDark = saved === 'dark' || (!saved && prefersDark) || !saved;
+        if (saved === 'dark' || !saved) {
           document.documentElement.classList.add('dark-theme');
           document.documentElement.setAttribute('data-theme', 'dark');
         }
+        var metaTheme = document.querySelector('meta[name="theme-color"]');
+        if (metaTheme) metaTheme.setAttribute('content', (saved === 'light') ? '#f7f3eb' : '#06070a');
       } catch (e) {}
     })();
   </script>
@@ -38,7 +49,8 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <link rel="stylesheet" href="/static/style.css?v=85.0">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0f19'/%3E%3Cpath d='M16 42L27 28L36 35L48 18' stroke='%2322c55e' stroke-width='5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3Ccircle cx='48' cy='18' r='4' fill='%2322c55e'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css?v=135.0">
 
 </head>
 
@@ -78,6 +90,10 @@
           <span class="tab-icon">🧪</span>
           <span>Strategy Tester</span>
         </button>
+        <button id="tab-mcx" class="nav-tab" type="button" onclick="if(!window.App||!App.Router||!App.Router._bound){if(window.App&&App.Router){App.Router.switchTab('mcx');}else{if(window.App&&App.State)App.State.activeTab='mcx';document.querySelectorAll('.nav-tab').forEach(t=>t.classList.remove('active'));document.querySelectorAll('.view-section').forEach(s=>s.style.display='none');this.classList.add('active');document.getElementById('section-mcx').style.display='block';if(window.App&&App.MCX)App.MCX.init();}}">
+          <span class="tab-icon">🔥</span>
+          <span>F&amp;O</span>
+        </button>
       </nav>
 
       <!-- Quick Action Utilities -->
@@ -108,6 +124,12 @@
             <button type="button" id="btn-link-google" class="user-dropdown-item" onclick="App.Auth.triggerGoogleLink()" style="display: none;">
               <span>🔗 Link Google Account</span>
             </button>
+            <button type="button" class="user-dropdown-item" onclick="App.Mobile.openModal()">
+              <span>📱 Mobile App (Android / iOS)</span>
+            </button>
+            <button type="button" class="user-dropdown-item" onclick="App.Tour.open(0)">
+              <span>🎓 App Demo / Guide</span>
+            </button>
             <div class="user-dropdown-divider" id="user-google-divider" style="display: none;"></div>
             <button type="button" class="user-dropdown-item text-danger" onclick="App.Auth.logout()">
               <span>🚪 Log Out</span>
@@ -115,16 +137,18 @@
           </div>
         </div>
 
+        <!-- Add Watchlist Quick Button (replaces ? Demo icon) -->
+        <button id="btn-import-modal" class="btn-subtle tour-trigger-btn" type="button" title="Add or Import Watchlist" aria-label="Add Watchlist">
+          <span class="btn-icon-symbol">➕</span>
+          <span class="tour-btn-lbl">Watchlist</span>
+        </button>
+
         <!-- Dark / Light Mode Toggle Button -->
         <button id="btn-theme-toggle" class="btn-subtle theme-toggle-btn" type="button" title="Switch to Dark Mode" aria-label="Toggle Dark / Light Theme">
           <span id="theme-toggle-icon" class="theme-icon">🌙</span>
           <span id="theme-toggle-label" class="theme-label">Dark</span>
         </button>
 
-        <button id="btn-import-modal" class="btn-subtle" title="Import public watchlist from TradingView">
-          <span class="btn-icon-symbol">➕</span>
-          <span>Import Watchlist</span>
-        </button>
         <button id="lookback-refresh" class="btn-icon" title="Refresh local data">
           <span>🔄</span>
         </button>
@@ -137,49 +161,10 @@
 
 
   <main class="main-content">
-    <!-- Collapsible Watchlist Manager Card -->
-    <div id="card-watchlist-manager" class="watchlist-manager-card" style="display: none;">
-      <div class="wm-header">
-        <div class="wm-title-area">
-          <span class="wm-icon">🔗</span>
-          <div>
-            <h3 class="wm-title">TradingView Watchlist Importer</h3>
-            <p class="wm-subtitle">Paste any public TradingView watchlist URL to extract tickers and track them across all strategies.</p>
-          </div>
-        </div>
-        <button id="btn-close-wm" class="btn-icon-close" title="Close Importer">&times;</button>
-      </div>
-
-      <div class="wm-body">
-        <div class="wm-input-row">
-          <div class="wm-field field-url">
-            <label for="input-tv-url">TradingView Watchlist URL</label>
-            <input type="url" id="input-tv-url" placeholder="https://in.tradingview.com/watchlists/204707867/" autocomplete="off">
-          </div>
-          <div class="wm-field field-name">
-            <label for="input-tv-name">Custom Name (Optional)</label>
-            <input type="text" id="input-tv-name" placeholder="Auto-detected if blank" autocomplete="off">
-          </div>
-          <button id="btn-modal-submit" class="btn-primary wm-submit-btn">
-            <span>📥 Import &amp; Sync</span>
-          </button>
-        </div>
-
-        <div id="modal-status" class="wm-status-box" style="display: none;"></div>
-
-        <div class="wm-tags-section">
-          <span class="wm-tags-label">Custom Watchlists:</span>
-          <div id="custom-lists-tags" class="wm-tags-list">
-            <span class="empty-custom">None imported yet</span>
-          </div>
-        </div>
-      </div>
-    </div>
-
     <!-- Section 1: Lookback Screener -->
     <section id="section-lookback" class="view-section">
-      <!-- Minimal Single-Row Toolbar -->
-      <div class="toolbar">
+      <!-- Clean Primary Screener Bar (Horizon + Search + Filters Toggle) -->
+      <div class="toolbar toolbar-clean">
         <!-- Lookback Range Pills -->
         <div class="pill-group" id="lookback-group" aria-label="Time Horizon">
           <button type="button" class="pill active" data-days="1">1D</button>
@@ -188,91 +173,87 @@
           <button type="button" class="pill" data-days="14">14D</button>
         </div>
 
-        <div class="toolbar-sep"></div>
-
-        <!-- Strategy Filter Segmented Pills -->
-        <div class="pill-group" id="strategy-filter-group" aria-label="Strategy Filter">
-          <button type="button" class="pill strat-pill active" data-filter="">All Signals</button>
-          <button type="button" class="pill strat-pill" data-filter="oversold">🟢 Dual &lt; 30</button>
-          <button type="button" class="pill strat-pill" data-filter="overbought">🔴 Dual &gt; 70</button>
-          <button type="button" class="pill strat-pill" data-filter="signals_only">⚡ Knoxville</button>
-          <button type="button" class="pill strat-pill" data-filter="ma200">📈 200 MA</button>
-        </div>
-
-        <div class="toolbar-sep"></div>
-
-        <!-- Dropdowns -->
-        <div class="filter-controls">
-          <div class="select-wrapper">
-            <select id="lookback-index" aria-label="Universe Selection">
-              <option value="">All Universes</option>
-              <option value="Nifty50">NIFTY 50</option>
-              <option value="IT">NIFTY IT</option>
-              <option value="Bank">NIFTY BANK</option>
-              <option value="Smallcap">NIFTY SMALLCAP</option>
-            </select>
-
-
-          </div>
-
-
-          <div class="select-wrapper">
-            <select id="lookback-sort" aria-label="Sort Options">
-              <option value="recency">Sort: Newest First</option>
-              <option value="rsi_asc">Sort: RSI Low → High (Oversold)</option>
-              <option value="rsi_desc">Sort: RSI High → Low (Overbought)</option>
-              <option value="symbol">Sort: Ticker A → Z</option>
-              <option value="price_desc">Sort: Price High → Low</option>
-              <option value="price_asc">Sort: Price Low → High</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="toolbar-spacer"></div>
-
-        <!-- Modern Minimal Search Bar with Scope and Clear -->
+        <!-- Search Input -->
         <div class="search-wrapper modern-search">
           <span class="search-icon">🔍</span>
-          <input type="text" id="symbol-search" placeholder="Search watchlist stocks..." autocomplete="off">
+          <input type="text" id="symbol-search" placeholder="Search stocks or universe..." autocomplete="off">
           <span id="search-scope-badge" class="search-scope-badge">All</span>
           <button type="button" id="btn-clear-search" class="search-clear-btn" title="Clear search" style="display: none;">&times;</button>
           <span class="search-shortcut" title="Press / to focus">/</span>
         </div>
 
+        <button type="button" id="btn-screener-filters" class="btn-subtle screener-filters-btn" title="Show strategy, universe, sort & scan options">
+          <span>🎛️ Filters</span>
+          <span id="screener-filter-badge" class="screener-filter-badge" style="display: none;">0</span>
+        </button>
 
+        <!-- Collapsible Secondary Controls Drawer (Hidden by Default for Clean View) -->
+        <div id="screener-filter-drawer" class="screener-filter-drawer" style="display: none;">
+          <div class="pill-group" id="strategy-filter-group" aria-label="Strategy Filter">
+            <button type="button" class="pill strat-pill active" data-filter="">All</button>
+            <button type="button" class="pill strat-pill" data-filter="oversold">🟢 Dual &lt; 30</button>
+            <button type="button" class="pill strat-pill" data-filter="overbought">🔴 Dual &gt; 70</button>
+            <button type="button" class="pill strat-pill" data-filter="signals_only">⚡ Knoxville</button>
+            <button type="button" class="pill strat-pill" data-filter="ma200">📈 200 MA</button>
+          </div>
+
+          <div class="filter-controls">
+            <div class="select-wrapper">
+              <select id="lookback-index" aria-label="Universe Selection">
+                <option value="">All Universes</option>
+                <option value="Nifty50">NIFTY 50</option>
+                <option value="IT">NIFTY IT</option>
+                <option value="Bank">NIFTY BANK</option>
+                <option value="Smallcap">NIFTY SMALLCAP</option>
+              </select>
+            </div>
+
+            <div class="select-wrapper">
+              <select id="lookback-sort" aria-label="Sort Options">
+                <option value="recency">Sort: Newest</option>
+                <option value="rsi_asc">Sort: RSI Low → High</option>
+                <option value="rsi_desc">Sort: RSI High → Low</option>
+                <option value="symbol">Sort: A → Z</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="screener-drawer-actions">
+            <button type="button" class="btn-subtle btn-xs" onclick="const b=document.querySelector('#btn-import-modal');if(b)b.click();">➕ Watchlist</button>
+            <button type="button" class="btn-subtle btn-xs" onclick="App.Screener.fetchSignals(true)">🔄 Refresh</button>
+            <button type="button" class="btn-primary btn-xs" onclick="const r=document.querySelector('#lookback-rescan');if(r)r.click();">⚡ Force Scan</button>
+          </div>
+        </div>
       </div>
 
-      <!-- Minimal Live Stats Bar -->
-      <div class="stats-bar">
+      <!-- Quiet Compact Summary Strip -->
+      <div class="stats-bar stats-bar-clean">
         <div class="stats-items">
           <div class="stat-pill"><span class="stat-label">Scanned</span> <strong id="metric-scanned">—</strong></div>
           <div class="stat-pill highlight"><span class="stat-label">Flagged</span> <strong id="metric-flagged">—</strong></div>
-          <div class="stat-pill"><span class="stat-dot dot-green"></span> <span class="stat-label">Dual &lt; 30</span> <strong id="metric-oversold" class="text-green">—</strong></div>
-          <div class="stat-pill"><span class="stat-dot dot-red"></span> <span class="stat-label">Dual &gt; 70</span> <strong id="metric-overbought" class="text-red">—</strong></div>
-          <div class="stat-pill"><span class="stat-dot dot-purple"></span> <span class="stat-label">Knoxville</span> <strong id="metric-signals" class="text-purple">—</strong></div>
-          <div class="stat-pill"><span class="stat-dot dot-blue"></span> <span class="stat-label">200 MA</span> <strong id="metric-ma200" class="text-blue">—</strong></div>
+          <div class="stat-pill stat-detail-chip"><span class="stat-dot dot-green"></span> <span class="stat-label">Dual &lt; 30</span> <strong id="metric-oversold" class="text-green">—</strong></div>
+          <div class="stat-pill stat-detail-chip"><span class="stat-dot dot-red"></span> <span class="stat-label">Dual &gt; 70</span> <strong id="metric-overbought" class="text-red">—</strong></div>
+          <div class="stat-pill stat-detail-chip"><span class="stat-dot dot-purple"></span> <span class="stat-label">Knox</span> <strong id="metric-signals" class="text-purple">—</strong></div>
+          <div class="stat-pill stat-detail-chip"><span class="stat-dot dot-blue"></span> <span class="stat-label">200 MA</span> <strong id="metric-ma200" class="text-blue">—</strong></div>
         </div>
         <div class="status-msg" id="status"><span class="live-pulse"></span> Ready</div>
       </div>
 
-      <!-- Screener Data Table -->
-      <div class="table-container">
-        <table class="data-table">
+      <!-- Screener Opportunities (6 Focused Columns on Desktop / Zero-Scroll Cards on Mobile) -->
+      <div class="table-container screener-table-wrap">
+        <table class="data-table screener-table">
           <thead>
             <tr>
               <th class="th-sortable" data-sort="symbol">Ticker <span class="sort-caret">↕</span></th>
-              <th>Universe</th>
-              <th>Condition</th>
-              <th class="th-sortable" data-sort="price">Price <span class="sort-caret">↕</span></th>
+              <th>Signal</th>
+              <th>Setup</th>
               <th class="th-sortable" data-sort="rsi">RSI (14) <span class="sort-caret">↕</span></th>
-              <th>Knoxville</th>
-              <th>200 SMA</th>
-              <th class="th-sortable" data-sort="date">Signal Date <span class="sort-caret">↕</span></th>
+              <th class="th-sortable" data-sort="date">Date <span class="sort-caret">↕</span></th>
               <th>Actions</th>
             </tr>
           </thead>
           <tbody id="lookback-rows">
-            <tr><td colspan="9" class="empty-cell">Loading opportunities…</td></tr>
+            <tr><td colspan="6" class="empty-cell">Loading opportunities…</td></tr>
           </tbody>
         </table>
       </div>
@@ -281,61 +262,43 @@
     <!-- Section 2: AI NEWS ANALYZER -->
 
     <section id="section-news" class="view-section" style="display: none;">
-      <!-- News Controls Toolbar (Executive Command Bar) -->
-      <div class="news-command-bar">
-        <div class="command-bar-row">
-          <!-- Universe Filter -->
-          <div class="cmd-field-group">
-            <label class="cmd-label">Watchlist / Universe</label>
-            <div class="select-wrapper">
-              <select id="news-universe-filter" aria-label="Watchlist Filter">
-                <option value="Nifty50">NIFTY 50</option>
-                <option value="IT">NIFTY IT</option>
-                <option value="Bank">NIFTY BANK</option>
-                <option value="">All Tickers</option>
-              </select>
-
-
-            </div>
+      <!-- News Controls Toolbar (Streamlined Mobile-First Command Bar) -->
+      <div class="news-command-bar news-cmd-clean">
+        <div class="news-search-primary">
+          <div class="stock-input-wrapper news-search-box">
+            <span class="stock-input-icon">🔍</span>
+            <input type="text" id="news-custom-input" placeholder="Search stock ticker (e.g. TVSMOTOR, RELIANCE)" autocomplete="off">
           </div>
+          <button id="btn-run-news" class="btn-primary cmd-run-btn" title="Analyze live news &amp; market catalysts">
+            <span>Analyze</span>
+          </button>
+        </div>
 
-          <!-- Stock Dropdown -->
-          <div class="cmd-field-group">
-            <label class="cmd-label">Select Stock</label>
-            <div class="select-wrapper">
-              <select id="news-stock-select" aria-label="Select Stock for AI News Analysis">
-                <option value="TVSMOTOR" selected>TVSMOTOR (TVS Motor Company)</option>
-                <option value="RELIANCE">RELIANCE (Reliance Industries)</option>
-                <option value="TRENT">TRENT (Trent Ltd)</option>
-                <option value="TATAMOTORS">TATAMOTORS (Tata Motors)</option>
-                <option value="HDFCBANK">HDFCBANK (HDFC Bank)</option>
-                <option value="INFY">INFY (Infosys)</option>
-                <option value="IDFCFIRSTB">IDFCFIRSTB (IDFC First Bank)</option>
-                <option value="KEI">KEI (KEI Industries)</option>
-              </select>
-            </div>
+        <div class="news-selectors-row">
+          <div class="select-wrapper">
+            <select id="news-universe-filter" aria-label="Watchlist Filter">
+              <option value="Nifty50">NIFTY 50</option>
+              <option value="IT">NIFTY IT</option>
+              <option value="Bank">NIFTY BANK</option>
+              <option value="">All Tickers</option>
+            </select>
           </div>
-
-          <!-- Direct Stock Ticker Input -->
-          <div class="cmd-field-group ticker-search-group">
-            <label class="cmd-label">Direct Search</label>
-            <div class="stock-input-wrapper">
-              <span class="stock-input-icon">🔍</span>
-              <input type="text" id="news-custom-input" placeholder="Enter ticker (e.g. TVSMOTOR)" autocomplete="off">
-            </div>
-          </div>
-
-          <!-- Action CTA Button -->
-          <div class="cmd-action-group">
-            <button id="btn-run-news" class="btn-primary cmd-run-btn" title="Analyze live news &amp; market catalysts with Institutional AI">
-              <span>✨ Analyze AI Sentiment</span>
-            </button>
+          <div class="select-wrapper">
+            <select id="news-stock-select" aria-label="Select Stock for AI News Analysis">
+              <option value="TVSMOTOR" selected>TVSMOTOR (TVS Motor Company)</option>
+              <option value="RELIANCE">RELIANCE (Reliance Industries)</option>
+              <option value="TRENT">TRENT (Trent Ltd)</option>
+              <option value="TATAMOTORS">TATAMOTORS (Tata Motors)</option>
+              <option value="HDFCBANK">HDFCBANK (HDFC Bank)</option>
+              <option value="INFY">INFY (Infosys)</option>
+              <option value="IDFCFIRSTB">IDFCFIRSTB (IDFC First Bank)</option>
+              <option value="KEI">KEI (KEI Industries)</option>
+            </select>
           </div>
         </div>
 
-        <!-- Trending Tickers Row -->
-        <div class="trending-pills-row">
-          <span class="trending-label">🔥 Trending:</span>
+        <!-- Single-Line Swipeable Trending Tickers -->
+        <div class="trending-pills-row news-trending-clean">
           <div class="pill-group" id="news-quick-chips">
             <button type="button" class="pill active" data-sym="TVSMOTOR">TVSMOTOR</button>
             <button type="button" class="pill" data-sym="RELIANCE">RELIANCE</button>
@@ -349,18 +312,12 @@
 
       <!-- AI News Analysis Dashboard -->
       <div id="news-dashboard" class="news-dashboard-container">
-        <!-- Initial Blank Placeholder State -->
+        <!-- Minimal Placeholder State -->
         <div id="news-placeholder" class="news-empty-placeholder">
           <div class="placeholder-icon">📰</div>
-          <h3>Institutional AI News &amp; Catalyst Analyzer</h3>
-          <p>Select any stock from your watchlist or enter a custom ticker to analyze live news, market sentiment, key growth catalysts, and risk factors.</p>
-          <div class="news-feature-chips">
-            <span class="news-feat-chip">⚡ Native Financial NLP Kernel</span>
-            <span class="news-feat-chip">📰 Real-Time Financial Press</span>
-            <span class="news-feat-chip">🎯 Dynamic Catalyst Extraction</span>
-            <span class="news-feat-chip">🔓 Zero API Key Required</span>
-          </div>
-          <button id="btn-trigger-sample-news" class="btn-secondary">Analyze TVSMOTOR News</button>
+          <h3>AI News &amp; Catalyst Analyzer</h3>
+          <p>Search any NSE ticker or tap a trending stock above for live sentiment, key catalysts, and article Q&amp;A.</p>
+          <button id="btn-trigger-sample-news" class="btn-primary">Analyze TVSMOTOR</button>
         </div>
 
         <!-- Deep Analysis Loading State with Progress Steps -->
@@ -515,13 +472,13 @@
                   <!-- Clean 3-Option Segmented Control -->
                   <div class="terminal-nav-pills">
                     <button type="button" class="term-pill active" id="term-pill-summary" onclick="App.News.switchTerminalTab('summary')">
-                      ⚡ 100-150w Summary
+                      ⚡ Summary
                     </button>
                     <button type="button" class="term-pill" id="term-pill-bullets" onclick="App.News.switchTerminalTab('bullets')">
-                      🎯 Key Bullets
+                      🎯 Bullets
                     </button>
                     <button type="button" class="term-pill" id="term-pill-chat" onclick="App.News.switchTerminalTab('chat')">
-                      💬 Ask AI / Chat
+                      💬 Ask AI
                     </button>
                   </div>
 
@@ -564,344 +521,344 @@
       </div>
     </section>
 
-    <!-- Section 3: Paper Trading / Virtual Portfolio -->
+    <!-- Section 3: Paper Trading / Zerodha Kite Minimalist Workspace -->
     <section id="section-paper" class="view-section" style="display: none;">
 
-      <!-- Portfolio Overview KPI Banner -->
-      <div class="paper-kpi-grid">
-        <div class="paper-kpi-card equity-card">
-          <div class="kpi-meta-row">
-            <span class="kpi-title">Total Portfolio Equity</span>
-            <span class="kpi-badge-live">LIVE</span>
-          </div>
-          <div class="kpi-value-row">
-            <span id="paper-total-equity" class="kpi-main-val">₹10,00,000.00</span>
-          </div>
-          <div class="kpi-sub-row">
-            <span>Overall P&amp;L:</span>
-            <strong id="paper-total-pnl" class="kpi-pnl-neutral">₹0.00 (+0.00%)</strong>
-          </div>
-        </div>
+      <div class="kite-workspace-grid">
 
-        <div class="paper-kpi-card">
-          <span class="kpi-title">Available Cash Balance</span>
-          <span id="paper-cash-balance" class="kpi-main-val">₹10,00,000.00</span>
-          <span class="kpi-sub-text">Unallocated virtual capital</span>
-        </div>
+        <!-- Left / Main Portfolio View (Zerodha Kite Holdings & Positions Aesthetic) -->
+        <div class="kite-portfolio-col">
 
-        <div class="paper-kpi-card">
-          <span class="kpi-title">Invested Margin</span>
-          <span id="paper-invested-amount" class="kpi-main-val">₹0.00</span>
-          <span id="paper-open-count" class="kpi-sub-text">0 active positions</span>
-        </div>
+          <!-- Top Underlined Tabs (Holdings/Positions & History + Actions) -->
+          <div class="kite-tabs-header">
+            <div class="paper-subtabs-row kite-subtabs">
+              <button id="paper-tab-positions" class="paper-subtab active">
+                <span>Positions</span>
+                <span id="badge-open-positions" class="subtab-count-badge">0</span>
+              </button>
+              <button id="paper-tab-history" class="paper-subtab">
+                <span>History</span>
+                <span id="badge-history-trades" class="subtab-count-badge">0</span>
+              </button>
+            </div>
 
-        <div class="paper-kpi-card">
-          <span class="kpi-title">Unrealized P&amp;L (Open)</span>
-          <span id="paper-unrealized-pnl" class="kpi-main-val kpi-pnl-neutral">₹0.00</span>
-          <span id="paper-unrealized-pct" class="kpi-sub-text">+0.00%</span>
-        </div>
-
-        <div class="paper-kpi-card">
-          <div class="kpi-meta-row">
-            <span class="kpi-title">Realized P&amp;L (Closed)</span>
-            <button id="btn-paper-reset" class="btn-subtle btn-xs" title="Reset virtual capital to ₹10,00,000">
-              <span>🔄 Reset</span>
-            </button>
-          </div>
-          <span id="paper-realized-pnl" class="kpi-main-val kpi-pnl-neutral">₹0.00</span>
-          <span id="paper-win-rate" class="kpi-sub-text">Win Rate: 0.0% · 0 Trades</span>
-        </div>
-      </div>
-
-      <!-- New Trade Placement Card -->
-      <!-- Modern Minimalist Paper Order Ticket -->
-      <div class="paper-order-card">
-        <!-- Ticket Header -->
-        <div class="order-card-header">
-          <div class="order-title-group">
-            <span class="order-card-icon">⚡</span>
-            <div>
-              <div class="order-title-flex">
-                <h3 class="order-card-title">Order Terminal</h3>
-                <span class="paper-live-pill"><span class="pulse-dot"></span> Live Tick MTM</span>
+            <div class="kite-header-utils">
+              <div class="mtm-poll-wrapper kite-mtm-strip">
+                <span id="mtm-live-pill" class="mtm-live-pill active" title="Live mark-to-market every 5s">
+                  <span class="mtm-pulse-dot"></span>
+                  <span id="mtm-status-text">5s</span>
+                </span>
+                <button type="button" id="btn-toggle-mtm-poll" class="btn-mtm-control" style="display: none;" title="Pause / Resume MTM">⏸</button>
+                <button type="button" id="btn-refresh-positions" class="btn-mtm-control" title="Refresh MTM">↻</button>
               </div>
-              <p class="order-card-sub">Real-time simulated execution for Cash Equities &amp; F&amp;O Options</p>
+              <button type="button" id="btn-paper-reset" class="kite-reset-btn" title="Reset virtual capital to ₹10,00,000">Reset</button>
+              <button type="button" id="btn-kite-new-order" class="kite-new-order-btn" onclick="App.Paper.openOrderSheet()">+ Order</button>
             </div>
           </div>
-          
-          <div class="order-header-switches">
-            <!-- Instrument Switch: Equity vs Options -->
-            <div class="instrument-pill-group">
-              <button type="button" id="btn-inst-equity" class="inst-pill active">📈 Cash (Equity)</button>
-              <button type="button" id="btn-inst-option" class="inst-pill">⚡ Options (F&amp;O)</button>
-            </div>
 
-            <!-- Direction Switch: Buy vs Sell -->
-            <div class="side-selector-pill-group">
-              <button type="button" id="btn-order-side-buy" class="side-pill buy-pill active">🟢 BUY</button>
-              <button type="button" id="btn-order-side-sell" class="side-pill sell-pill">🔴 SELL</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Ticket Body Form -->
-        <div class="order-form-body">
-          <!-- Row 1: Asset & Strategy -->
-          <div class="ticket-row-2col">
-            <!-- Underlying Stock / Index Search -->
-            <div class="form-group field-symbol">
-              <label for="paper-stock-input">Underlying Stock / Index</label>
-              <div class="stock-input-wrapper">
-                <span class="stock-input-icon">🔍</span>
-                <input type="text" id="paper-stock-input" placeholder="Search Symbol (e.g. NIFTY, RELIANCE, TATAMOTORS)" autocomplete="off">
+          <!-- Single Flat Zerodha Kite Summary Card (Context-Aware: Open P&L on Positions, Realized P&L on History) -->
+          <div class="kite-summary-card">
+            <div class="kite-sum-top">
+              <div class="kite-sum-block">
+                <span class="kite-lbl">Invested</span>
+                <strong id="paper-invested-amount" class="kite-val">₹0.00</strong>
+              </div>
+              <div class="kite-sum-block kite-align-right">
+                <span class="kite-lbl">Available Cash</span>
+                <strong id="paper-cash-balance" class="kite-val">₹10,00,000.00</strong>
               </div>
             </div>
-
-            <!-- Strategy Selection -->
-            <div class="form-group field-strategy">
-              <label for="paper-strategy-select">Trading Strategy Reason</label>
-              <div class="select-wrapper">
-                <select id="paper-strategy-select">
-                  <option value="Knoxville Divergence" selected>Knoxville Divergence</option>
-                  <option value="Dual RSI Oversold">Dual RSI Oversold</option>
-                  <option value="Options Directional Breakout">Options Directional Breakout</option>
-                  <option value="200 SMA Support Touch">200 SMA Support Touch</option>
-                  <option value="AI News Breakout">AI News Breakout</option>
-                  <option value="Manual Discretionary">Manual Discretionary</option>
-                </select>
+            <div class="kite-sum-divider"></div>
+            <div id="kite-pos-pnl-row" class="kite-sum-bottom">
+              <div class="kite-pnl-left">
+                <span class="kite-lbl">Open P&amp;L</span>
+                <span id="paper-open-count" class="kite-sub-muted">0 active</span>
+              </div>
+              <div class="kite-pnl-right">
+                <strong id="paper-unrealized-pnl" class="kite-pnl-main kpi-pnl-neutral">₹0.00</strong>
+                <span id="paper-unrealized-pct" class="kite-pct-pill">+0.00%</span>
               </div>
             </div>
+            <div id="kite-hist-pnl-row" class="kite-sum-bottom" style="display: none;">
+              <div class="kite-pnl-left">
+                <span class="kite-lbl">Realized P&amp;L</span>
+                <span id="paper-win-rate" class="kite-sub-muted">Win: 0.0%</span>
+              </div>
+              <div class="kite-pnl-right">
+                <strong id="paper-realized-pnl" class="kite-pnl-main kpi-pnl-neutral">₹0.00</strong>
+              </div>
+            </div>
+            <span style="display: none;"><strong id="paper-total-equity">₹10,00,000.00</strong><strong id="paper-total-pnl">₹0.00</strong></span>
           </div>
 
-          <!-- Options Contextual Section (Visible ONLY when Options active) -->
-          <div id="options-control-panel" class="options-params-bar" style="display: none;">
-            <!-- Call/Put + Sensibull Bar -->
-            <div class="options-contract-header">
-              <div class="contract-side-wrapper">
-                <span class="contract-label">Contract Type:</span>
-                <div class="option-type-toggle-group">
-                  <button type="button" id="btn-opt-type-ce" class="opt-type-pill call active">🟢 CALL (CE)</button>
-                  <button type="button" id="btn-opt-type-pe" class="opt-type-pill put">🔴 PUT (PE)</button>
-                </div>
-              </div>
-              <a id="link-sensibull-chain" href="https://web.sensibull.com/option-chain?tradingsymbol=NIFTY" target="_blank" rel="noopener noreferrer" class="btn-sensibull-action" title="Open live Sensibull option chain for this stock in a new tab">
-                🎯 Sensibull Option Chain ↗
-              </a>
-            </div>
+          <!-- Clean Zerodha Positions List -->
+          <div id="paper-view-positions" class="kite-list-wrap">
+            <table class="data-table kite-table">
+              <thead>
+                <tr>
+                  <th>Instrument</th>
+                  <th>Entry → LTP</th>
+                  <th>P&amp;L</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="paper-positions-rows">
+                <tr><td colspan="4" class="empty-cell">No open positions. Search any stock above or tap + Order.</td></tr>
+              </tbody>
+            </table>
+          </div>
 
-            <!-- Expiry, Strike Ladder & Lots Grid -->
-            <div class="options-contract-grid">
-              <!-- Expiry Date Selector -->
-              <div class="form-group field-expiry">
-                <label for="paper-expiry-select">Expiry Date</label>
-                <div class="select-wrapper">
-                  <select id="paper-expiry-select">
-                    <option value="weekly">Current Weekly Expiry</option>
-                    <option value="next_weekly">Next Weekly Expiry</option>
-                    <option value="monthly">Monthly Expiry</option>
-                  </select>
+          <!-- Clean Zerodha History List -->
+          <div id="paper-view-history" class="kite-list-wrap" style="display: none;">
+            <table class="data-table kite-table">
+              <thead>
+                <tr>
+                  <th>Instrument</th>
+                  <th>Entry → Exit</th>
+                  <th>P&amp;L</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="paper-history-rows">
+                <tr><td colspan="4" class="empty-cell">No closed trades yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Right / Modal Zerodha Kite Order Window (Matches Kite Order Screen) -->
+        <div id="paper-order-sheet" class="kite-order-sheet">
+          <div class="kite-sheet-backdrop" onclick="App.Paper.closeOrderSheet()"></div>
+          <div class="paper-order-card kite-order-panel">
+
+            <!-- Kite Sheet Top Header -->
+            <div class="kite-sheet-header">
+              <div class="kite-sheet-title-wrap">
+                <button type="button" id="btn-kite-sheet-close" class="kite-back-btn" onclick="App.Paper.closeOrderSheet()" aria-label="Close">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+                </button>
+                <div>
+                  <h3 id="kite-sheet-symbol-title" class="kite-sheet-title">New Order</h3>
+                  <span id="kite-sheet-ltp-sub" class="kite-sheet-sub">NSE / NFO</span>
                 </div>
               </div>
 
-              <!-- Strike Price Selector (Spacious Ladder & Input) -->
-              <div class="form-group field-strike">
-                <div class="label-with-action">
-                  <label for="paper-strike-input">Strike Price</label>
-                  <button type="button" id="btn-auto-atm-strike" class="btn-link-action">🎯 Auto ATM</button>
+              <!-- Cash | MCX Fut | Options Underlined Tabs -->
+              <div class="instrument-pill-group kite-mode-tabs">
+                <button type="button" id="btn-inst-equity" class="inst-pill active">Cash</button>
+                <button type="button" id="btn-inst-future" class="inst-pill">MCX Fut</button>
+                <button type="button" id="btn-inst-option" class="inst-pill">Options</button>
+              </div>
+            </div>
+
+            <!-- Kite BUY / SELL Segment -->
+            <div class="side-selector-pill-group kite-side-bar">
+              <button type="button" id="btn-order-side-buy" class="side-pill buy-pill active">BUY</button>
+              <button type="button" id="btn-order-side-sell" class="side-pill sell-pill">SELL</button>
+            </div>
+
+            <!-- Kite Form Fields -->
+            <div class="order-form-body kite-form-body">
+              <div class="form-group field-symbol kite-field-box">
+                <label for="paper-stock-input">Symbol</label>
+                <div class="stock-input-wrapper">
+                  <input type="text" id="paper-stock-input" placeholder="Search stocks, NIFTY, CRUDEOIL, GOLD, SILVER…" autocomplete="off">
                 </div>
-                <div class="strike-input-row">
-                  <select id="paper-strike-quick-select" class="strike-quick-dropdown" title="Select from Strike Ladder">
-                    <option value="">⚡ Strike Ladder</option>
-                  </select>
-                  <input type="number" id="paper-strike-input" placeholder="Custom" step="50" class="strike-input-small" title="Enter Custom Strike">
+                <div id="mcx-paper-quick-bar" class="mcx-paper-quick-bar" style="display: none;">
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="CRUDEOIL">Crude Oil</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="CRUDEOILM">Crude Mini</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="GOLD">Gold</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="GOLDM">Gold Mini</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="GOLDTEN">Gold 10g</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="SILVER">Silver</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="SILVERM">Silver Mini</button>
+                  <button type="button" class="mcx-quick-sym-chip" data-sym="NATURALGAS">Nat Gas</button>
                 </div>
               </div>
 
-              <!-- Lots & Lot Size -->
-              <div class="form-group field-contracts">
-                <div class="label-with-action">
-                  <label for="paper-contracts-input">Number of Lots</label>
-                  <span id="paper-lot-size-badge" class="lot-size-badge">Lot Size: 50</span>
+              <!-- MCX Futures Controls (Shown ONLY in MCX Fut Mode) -->
+              <div id="futures-control-panel" class="options-params-bar kite-options-box" style="display: none;">
+                <div class="fut-contract-bar">
+                  <span id="paper-fut-contract-badge" class="inline-oc-selected-badge">CRUDEOIL FUT</span>
+                  <select id="paper-fut-expiry-select" class="fut-expiry-select"></select>
                 </div>
-                <div class="qty-input-row">
-                  <input type="number" id="paper-contracts-input" value="1" min="1" step="1" class="qty-input-small">
-                  <div class="qty-quick-btns">
-                    <button type="button" class="btn-qty-chip btn-lot-chip" data-lots="1">1L</button>
-                    <button type="button" class="btn-qty-chip btn-lot-chip" data-lots="2">2L</button>
-                    <button type="button" class="btn-qty-chip btn-lot-chip" data-lots="5">5L</button>
-                    <button type="button" class="btn-qty-chip btn-lot-chip" data-lots="10">10L</button>
+                <div class="form-group field-contracts kite-field-box">
+                  <div class="label-with-action">
+                    <label for="paper-fut-contracts-input">Lots (Contracts)</label>
+                    <span id="paper-fut-lot-badge" class="lot-size-badge">Lot: 100 · Margin 5%</span>
+                  </div>
+                  <input type="number" id="paper-fut-contracts-input" value="1" min="1" step="1">
+                  <div class="qty-quick-btns kite-micro-chips" id="fut-lots-quick-btns">
+                    <button type="button" class="btn-qty-chip" data-lots="1">1L</button>
+                    <button type="button" class="btn-qty-chip" data-lots="2">2L</button>
+                    <button type="button" class="btn-qty-chip" data-lots="5">5L</button>
+                    <button type="button" class="btn-qty-chip" data-lots="10">10L</button>
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
 
-          <!-- Pricing & Risk Execution Grid -->
-          <div class="ticket-row-pricing">
-            <!-- Quantity for Cash Equity Only -->
-            <div class="form-group field-qty" id="form-group-equity-qty">
-              <label for="paper-qty-input" id="label-qty-shares">Quantity (Shares)</label>
-              <div class="qty-input-row">
-                <input type="number" id="paper-qty-input" value="10" min="1" step="1" class="qty-input-small">
-                <div class="qty-quick-btns" id="equity-qty-quick-btns">
-                  <button type="button" class="btn-qty-chip" data-qty="10">+10</button>
-                  <button type="button" class="btn-qty-chip" data-qty="50">+50</button>
-                  <button type="button" class="btn-qty-chip" data-qty="100">+100</button>
+              <!-- Options Controls (Shown ONLY in Options Tab: Inline Option Chain + Lots) -->
+              <div id="options-control-panel" class="options-params-bar kite-options-box" style="display: none;">
+                <div id="inline-oc-wrap" class="inline-oc-wrap zk-oc-shell">
+                  <div class="inline-oc-topbar">
+                    <div class="oc-view-tabs">
+                      <button type="button" id="btn-inline-oc-ltp" class="oc-view-tab active" onclick="App.Paper.setInlineChainView('ltp')">OI</button>
+                      <button type="button" id="btn-inline-oc-greeks" class="oc-view-tab" onclick="App.Paper.setInlineChainView('greeks')">Greeks</button>
+                    </div>
+                    <span id="inline-oc-selected-badge" class="inline-oc-selected-badge">25650 CE</span>
+                    <span id="inline-oc-spot" class="oc-spot-badge">Spot —</span>
+                  </div>
+
+                  <div id="inline-oc-expiry-pills" class="oc-expiry-pills inline-oc-pills"></div>
+
+                  <div class="oc-table-wrap inline-oc-table-wrap">
+                    <table class="oc-table zk-oc-table">
+                      <thead>
+                        <tr>
+                          <th class="zk-col-oi">OI</th>
+                          <th id="inline-oc-th-call" class="zk-col-ltp">Call LTP</th>
+                          <th class="zk-col-strike">Strike</th>
+                          <th id="inline-oc-th-put" class="zk-col-ltp">Put LTP</th>
+                          <th class="zk-col-oi">OI</th>
+                        </tr>
+                      </thead>
+                      <tbody id="inline-oc-tbody"></tbody>
+                    </table>
+                  </div>
+
+                  <div class="zk-oc-footer">
+                    <div class="zk-stat"><span>ATM</span><strong id="inline-oc-stat-atm">—</strong></div>
+                    <div class="zk-stat"><span>Lot</span><strong id="inline-oc-stat-lot">—</strong></div>
+                    <div class="zk-stat"><span>DTE</span><strong id="inline-oc-stat-dte">—</strong></div>
+                    <div class="zk-stat"><span>Spot</span><strong id="inline-oc-stat-spot">—</strong></div>
+                  </div>
+                </div>
+
+                <div class="form-group field-contracts kite-field-box">
+                  <div class="label-with-action">
+                    <label for="paper-contracts-input">Lots</label>
+                    <span id="paper-lot-size-badge" class="lot-size-badge">Lot: 50</span>
+                  </div>
+                  <input type="number" id="paper-contracts-input" value="1" min="1" step="1">
+                </div>
+
+                <!-- Hidden backing controls preserved for order placement & API compatibility -->
+                <div style="display: none;">
+                  <button type="button" id="btn-opt-type-ce" class="opt-type-pill call active">CE</button>
+                  <button type="button" id="btn-opt-type-pe" class="opt-type-pill put">PE</button>
+                  <button type="button" id="btn-open-option-chain-inline" onclick="App.Paper.openOptionChain()">Option chain</button>
+                  <a id="link-sensibull-chain" href="https://web.sensibull.com/option-chain?tradingsymbol=NIFTY" target="_blank" rel="noopener noreferrer">Sensibull</a>
+                  <select id="paper-expiry-select">
+                    <option value="weekly">Weekly</option>
+                    <option value="next_weekly">Next Week</option>
+                    <option value="monthly">Monthly</option>
+                  </select>
+                  <button type="button" id="btn-auto-atm-strike">Auto ATM</button>
+                  <select id="paper-strike-quick-select">
+                    <option value="">Strike Ladder</option>
+                  </select>
+                  <input type="number" id="paper-strike-input" placeholder="Strike" step="50">
                 </div>
               </div>
-            </div>
 
-            <!-- Price / Premium -->
-            <div class="form-group field-price">
-              <div class="label-with-action">
-                <label for="paper-price-input" id="label-entry-price">Entry Price / Premium (₹)</label>
-                <button type="button" id="btn-paper-fetch-ltp" class="btn-link-action">⚡ Fetch Live</button>
-              </div>
-              <input type="number" id="paper-price-input" placeholder="Live Market Quote" step="0.05">
-            </div>
+              <!-- Quantity & Price Side-by-Side (Clean Kite Input Boxes) -->
+              <div class="kite-qty-price-grid">
+                <div class="form-group field-qty kite-field-box" id="form-group-equity-qty">
+                  <label for="paper-qty-input" id="label-qty-shares">Quantity</label>
+                  <input type="number" id="paper-qty-input" value="1" min="1" step="1">
+                  <div class="qty-quick-btns kite-micro-chips" id="equity-qty-quick-btns">
+                    <button type="button" class="btn-qty-chip" data-qty="10">+10</button>
+                    <button type="button" class="btn-qty-chip" data-qty="50">+50</button>
+                    <button type="button" class="btn-qty-chip" data-qty="100">+100</button>
+                  </div>
+                </div>
 
-            <!-- Target Price -->
-            <div class="form-group field-target">
-              <div class="label-with-action">
-                <label for="paper-target-input">Target (₹)</label>
-                <div class="quick-pct-row" id="quick-target-chips">
-                  <button type="button" class="btn-pct-chip" data-pct="5">+5%</button>
-                  <button type="button" class="btn-pct-chip" data-pct="20">+20%</button>
-                  <button type="button" class="btn-pct-chip" data-pct="50">+50%</button>
+                <div class="form-group field-price kite-field-box">
+                  <div class="label-with-action">
+                    <label for="paper-price-input" id="label-entry-price">Price</label>
+                    <button type="button" id="btn-paper-fetch-ltp" class="kite-link-btn">Live</button>
+                  </div>
+                  <input type="number" id="paper-price-input" placeholder="Market / Limit" step="0.05">
                 </div>
               </div>
-              <input type="number" id="paper-target-input" placeholder="Take Profit Target" step="0.05">
-            </div>
 
-            <!-- Stop Loss Price -->
-            <div class="form-group field-sl">
-              <div class="label-with-action">
-                <label for="paper-sl-input">Stop Loss (₹)</label>
-                <div class="quick-pct-row" id="quick-sl-chips">
-                  <button type="button" class="btn-pct-chip" data-pct="-2">-2%</button>
-                  <button type="button" class="btn-pct-chip" data-pct="-15">-15%</button>
-                  <button type="button" class="btn-pct-chip" data-pct="-30">-30%</button>
+              <!-- Centered Kite "More v" Expandable Trigger -->
+              <div class="kite-more-row">
+                <button type="button" id="btn-paper-risk-toggle" class="kite-more-btn" onclick="App.Paper.toggleRiskDrawer()">
+                  <span>More</span>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </button>
+              </div>
+
+              <!-- Collapsible Target / SL / Strategy -->
+              <div id="paper-risk-drawer" class="paper-risk-drawer kite-more-drawer" style="display: none;">
+                <div class="kite-qty-price-grid">
+                  <div class="form-group field-target kite-field-box">
+                    <div class="label-with-action">
+                      <label for="paper-target-input">Target (₹)</label>
+                      <div class="quick-pct-row" id="quick-target-chips">
+                        <button type="button" class="btn-pct-chip" data-pct="5">+5%</button>
+                        <button type="button" class="btn-pct-chip" data-pct="20">+20%</button>
+                      </div>
+                    </div>
+                    <input type="number" id="paper-target-input" placeholder="Optional" step="0.05">
+                  </div>
+
+                  <div class="form-group field-sl kite-field-box">
+                    <div class="label-with-action">
+                      <label for="paper-sl-input">Stop Loss (₹)</label>
+                      <div class="quick-pct-row" id="quick-sl-chips">
+                        <button type="button" class="btn-pct-chip" data-pct="-2">-2%</button>
+                        <button type="button" class="btn-pct-chip" data-pct="-15">-15%</button>
+                      </div>
+                    </div>
+                    <input type="number" id="paper-sl-input" placeholder="Optional" step="0.05">
+                  </div>
+                </div>
+
+                <div class="form-group field-strategy kite-field-box">
+                  <label for="paper-strategy-select">Strategy</label>
+                  <select id="paper-strategy-select">
+                    <option value="Manual Discretionary" selected>Manual</option>
+                    <option value="Knoxville Divergence">Divergence</option>
+                    <option value="Dual RSI Oversold">Dual RSI</option>
+                    <option value="Options Directional Breakout">Options Breakout</option>
+                    <option value="200 SMA Support Touch">200 SMA</option>
+                    <option value="AI News Breakout">News Breakout</option>
+                  </select>
                 </div>
               </div>
-              <input type="number" id="paper-sl-input" placeholder="Stop Loss" step="0.05">
-            </div>
-          </div>
 
-          <!-- Live Option Greeks Deck (Spans 100% full width evenly) -->
-          <div id="options-greeks-ribbon" class="options-greeks-box" style="display: none;">
-            <div class="greek-card">
-              <span class="greek-lbl">Underlying Spot</span>
-              <strong id="greek-spot" class="greek-val">—</strong>
-            </div>
-            <div class="greek-card highlight">
-              <span class="greek-lbl">Live Premium</span>
-              <strong id="greek-premium" class="greek-val text-accent">—</strong>
-            </div>
-            <div class="greek-card capital-card">
-              <span class="greek-lbl">Capital / Lot</span>
-              <strong id="greek-lot-cost" class="greek-val text-emerald">—</strong>
-            </div>
-            <div class="greek-card">
-              <span class="greek-lbl">Delta (Δ)</span>
-              <strong id="greek-delta" class="greek-val">—</strong>
-            </div>
-            <div class="greek-card">
-              <span class="greek-lbl">Theta (Θ/day)</span>
-              <strong id="greek-theta" class="greek-val">—</strong>
-            </div>
-            <div class="greek-card">
-              <span class="greek-lbl">Intrinsic Value</span>
-              <strong id="greek-intrinsic" class="greek-val">—</strong>
-            </div>
-            <div class="greek-card">
-              <span class="greek-lbl">Time Value</span>
-              <strong id="greek-time-val" class="greek-val">—</strong>
-            </div>
-          </div>
+              <!-- Compact Option Greeks (Only in Options Mode) -->
+              <div id="options-greeks-ribbon" class="options-greeks-box kite-greeks-box" style="display: none;">
+                <div class="greek-card"><span class="greek-lbl">Spot</span><strong id="greek-spot" class="greek-val">—</strong></div>
+                <div class="greek-card"><span class="greek-lbl">Prem</span><strong id="greek-premium" class="greek-val">—</strong></div>
+                <div class="greek-card"><span class="greek-lbl">Lot Cost</span><strong id="greek-lot-cost" class="greek-val">—</strong></div>
+                <div class="greek-card"><span class="greek-lbl">Delta</span><strong id="greek-delta" class="greek-val">—</strong></div>
+                <div class="greek-card"><span class="greek-lbl">Theta</span><strong id="greek-theta" class="greek-val">—</strong></div>
+                <div class="greek-card"><span class="greek-lbl">Intrinsic</span><strong id="greek-intrinsic" class="greek-val">—</strong></div>
+                <div class="greek-card"><span class="greek-lbl">Time Val</span><strong id="greek-time-val" class="greek-val">—</strong></div>
+              </div>
 
-          <!-- Modern Bottom Action Bar -->
-          <div class="order-footer-row">
-            <div class="order-est-summary">
-              <span class="est-label">Estimated Capital Required:</span>
-              <strong id="paper-est-capital">₹0.00</strong>
+              <!-- Kite Bottom Action Bar (Amount + Avail. + Full-Width BUY/SELL Pill) -->
+              <div class="kite-sheet-footer">
+                <div class="kite-margin-bar">
+                  <span>Amount <strong id="paper-est-capital">₹0.00</strong> <small id="paper-notional-note" class="kite-notional-note"></small></span>
+                  <span>Avail. <strong id="kite-avail-cash">₹10,00,000.00</strong></span>
+                </div>
+                <div id="btn-paper-execute" class="btn-execute-order kite-cta-btn kite-swipe-track is-buy" role="slider" aria-label="Swipe to place order" tabindex="0">
+                  <div class="kite-swipe-thumb" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                  </div>
+                  <span class="kite-swipe-label">SWIPE TO BUY</span>
+                </div>
+              </div>
+              <div id="paper-order-status" class="wm-status-box" style="display: none;"></div>
             </div>
-            <button id="btn-paper-execute" class="btn-primary btn-execute-order">
-              <span>⚡ Execute Paper Order</span>
-            </button>
+
           </div>
-          <div id="paper-order-status" class="wm-status-box" style="display: none;"></div>
         </div>
-      </div>
 
-      <!-- Positions & Journal Subtabs -->
-      <div class="paper-subtabs-row">
-        <button id="paper-tab-positions" class="paper-subtab active">
-          <span>📌 Active Positions</span>
-          <span id="badge-open-positions" class="subtab-count-badge">0</span>
-        </button>
-        <button id="paper-tab-history" class="paper-subtab">
-          <span>📜 Trade History Journal</span>
-          <span id="badge-history-trades" class="subtab-count-badge">0</span>
-        </button>
-
-        <div class="mtm-poll-wrapper">
-          <span id="mtm-live-pill" class="mtm-live-pill active" title="Mark-To-Market updates automatically every 5s">
-            <span class="mtm-pulse-dot"></span>
-            <span id="mtm-status-text">Live MTM (5s)</span>
-          </span>
-          <button type="button" id="btn-toggle-mtm-poll" class="btn-mtm-control" title="Pause / Resume Live Auto-Refresh">⏸ Pause</button>
-          <button type="button" id="btn-refresh-positions" class="btn-mtm-control" title="Instant MTM Refresh">↻ Refresh</button>
-        </div>
-      </div>
-
-      <!-- Active Open Positions Table View -->
-      <div id="paper-view-positions" class="table-container">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Instrument / Stock</th>
-              <th>Type</th>
-              <th>Side</th>
-              <th>Lots &amp; Qty</th>
-              <th>Entry Price</th>
-              <th>Live Market</th>
-              <th>Invested Margin</th>
-              <th>Unrealized P&amp;L</th>
-              <th>Target / SL</th>
-              <th>Strategy</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody id="paper-positions-rows">
-            <tr><td colspan="11" class="empty-cell">No open positions. Use the order form above or click "Paper Trade" from the Screener.</td></tr>
-          </tbody>
-        </table>
-      </div>
-
-      <!-- Trade History Journal Table View -->
-      <div id="paper-view-history" class="table-container" style="display: none;">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Instrument / Stock</th>
-              <th>Type</th>
-              <th>Side</th>
-              <th>Lots &amp; Qty</th>
-              <th>Entry Price</th>
-              <th>Exit Price</th>
-              <th>Exit Date</th>
-              <th>Realized P&amp;L</th>
-              <th>Return %</th>
-              <th>Duration</th>
-              <th>Exit Reason</th>
-              <th>Strategy</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody id="paper-history-rows">
-            <tr><td colspan="13" class="empty-cell">No closed trades yet in your journal.</td></tr>
-          </tbody>
-        </table>
       </div>
       <!-- Order Modification Modal Dialog -->
       <div id="modal-modify-order" class="modal-backdrop" style="display: none;">
@@ -1018,200 +975,159 @@
 
     <!-- Section 4: Institutional Strategy Tester & Backtest Engine -->
     <section id="section-backtest" class="view-section" style="display: none;">
-      <!-- Command Center matching AI Analyzer -->
-      <div class="news-command-center" style="margin-bottom: 20px;">
-        <div class="news-cc-header" style="margin-bottom: 8px;">
-          <div class="news-cc-title-wrap">
-            <h2 class="news-cc-title">Institutional Strategy Tester &amp; Trade Simulator</h2>
+      <!-- Minimalist Strategy Tester Command Card -->
+      <div class="news-command-center bt-cmd-clean">
+        <div class="bt-primary-row">
+          <div class="stock-input-wrapper bt-search-box">
+            <span class="stock-input-icon">🔍</span>
+            <input type="text" id="backtest-custom-input" placeholder="Search stock (e.g. TVSMOTOR, RELIANCE)" style="text-transform: uppercase;" autocomplete="off">
+          </div>
+          <button type="button" id="btn-bt-filters" class="btn-subtle bt-filter-btn" onclick="App.Backtester.toggleFilters()" title="Target, SL, Universe &amp; Dates">
+            <span>⚙️ Settings</span>
+          </button>
+          <button type="button" id="btn-run-backtest" class="btn-primary cmd-run-btn" onclick="App.Backtester.runBacktest()">
+            <span>Run Test</span>
+          </button>
+        </div>
+
+        <div class="bt-quick-pills-bar">
+          <div class="pill-group bt-scroll-pills" id="backtest-strategy-group">
+            <button type="button" class="pill active" data-strategy="RB_KnoxDiv">Divergence</button>
+            <button type="button" class="pill" data-strategy="RSI">Dual RSI</button>
+            <button type="button" class="pill" data-strategy="SMA_200">200 SMA</button>
+            <button type="button" class="pill" data-strategy="ALL">All</button>
+          </div>
+
+          <div class="pill-group bt-scroll-pills" id="backtest-period-group">
+            <button type="button" class="pill" data-period="3mo">3M</button>
+            <button type="button" class="pill" data-period="6mo">6M</button>
+            <button type="button" class="pill active" data-period="1y">1Y</button>
+            <button type="button" class="pill" data-period="2y">2Y</button>
+            <button type="button" class="pill" data-period="5y">5Y</button>
+            <button type="button" class="pill" data-period="max">Max</button>
           </div>
         </div>
 
+        <!-- Collapsible Advanced Settings (Universe, Target/SL, Dates, Quick Watch) -->
+        <div id="bt-filters-drawer" class="bt-filters-drawer" style="display: none;">
+          <div class="bt-filters-grid">
+            <div class="cmd-field-group">
+              <label class="cmd-label">Universe</label>
+              <div class="select-wrapper">
+                <select id="backtest-universe-select" aria-label="Select Watchlist or Universe">
+                  <option value="">All Universes</option>
+                  <option value="Nifty50">Nifty 50</option>
+                </select>
+              </div>
+            </div>
 
-        <!-- Controls Row: Universe, Stock, Direct Search & CTA Button -->
-        <div class="cmd-controls-row">
-          <div class="cmd-field-group">
-            <label class="cmd-label">Select Watchlist / Universe</label>
-            <div class="select-wrapper">
-              <select id="backtest-universe-select" aria-label="Select Watchlist or Universe">
-                <option value="">All Universes (Combined)</option>
-                <option value="Nifty50">Nifty 50 Index</option>
-              </select>
+            <div class="cmd-field-group">
+              <label class="cmd-label">Stock Picker</label>
+              <div class="select-wrapper">
+                <select id="backtest-stock-select" aria-label="Select Specific Stock">
+                  <option value="">-- All Stocks --</option>
+                </select>
+              </div>
+            </div>
 
-
+            <div class="bt-params-inline">
+              <div class="bt-param-pill">
+                <span class="bt-param-label">Target</span>
+                <input type="number" id="backtest-target-pct" class="bt-param-input" value="5.0" step="0.5" min="0.5" max="50">
+                <span class="bt-param-unit">%</span>
+              </div>
+              <div class="bt-param-pill">
+                <span class="bt-param-label">SL</span>
+                <input type="number" id="backtest-stoploss-pct" class="bt-param-input" value="3.0" step="0.5" min="0.5" max="30">
+                <span class="bt-param-unit">%</span>
+              </div>
+              <div class="bt-param-pill">
+                <select id="backtest-direction-select" class="bt-param-select">
+                  <option value="">Both</option>
+                  <option value="buy">Long Only</option>
+                  <option value="sell">Short Only</option>
+                </select>
+              </div>
             </div>
           </div>
 
-          <div class="cmd-field-group">
-            <label class="cmd-label">Select Stock</label>
-            <div class="select-wrapper">
-              <select id="backtest-stock-select" aria-label="Select Specific Stock">
-                <option value="">-- All Stocks in Watchlist --</option>
-              </select>
+          <div class="bt-dates-row">
+            <div class="bt-param-pill bt-param-pill-compact">
+              <span class="bt-date-prefix">From</span>
+              <input type="date" id="backtest-start-date" class="bt-date-input">
             </div>
+            <div class="bt-param-pill bt-param-pill-compact">
+              <span class="bt-date-prefix">To</span>
+              <input type="date" id="backtest-end-date" class="bt-date-input">
+            </div>
+            <button type="button" class="btn-subtle btn-xs" onclick="App.Backtester.clearDateRange()">Reset</button>
           </div>
 
-          <div class="cmd-field-group ticker-search-group">
-            <label class="cmd-label">Direct Search</label>
-            <div class="stock-input-wrapper">
-              <span class="stock-input-icon">🔍</span>
-              <input type="text" id="backtest-custom-input" placeholder="e.g. TVSMOTOR" style="text-transform: uppercase;" autocomplete="off">
-            </div>
-          </div>
-
-          <div class="cmd-action-group">
-            <button type="button" id="btn-run-backtest" class="btn-primary cmd-run-btn" onclick="App.Backtester.runBacktest()">
-              <span>🚀 Run Backtest</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Secondary Row: Strategy Pills + Inline Numeric Parameters -->
-        <div class="cmd-secondary-row" style="display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-top: 14px; padding-top: 14px; border-top: 1px solid rgba(168, 142, 110, 0.2); flex-wrap: wrap;">
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <span style="font-size: 0.74rem; font-weight: 800; color: #78716c; text-transform: uppercase; letter-spacing: 0.04em;">Strategy:</span>
-            <div class="pill-group" id="backtest-strategy-group">
-              <button type="button" class="pill active" data-strategy="RB_KnoxDiv">⚡ Knoxville (Confirmed)</button>
-              <button type="button" class="pill" data-strategy="RSI">🟢 Dual RSI (&lt;30 / &gt;70)</button>
-              <button type="button" class="pill" data-strategy="SMA_200">📈 200 SMA</button>
-              <button type="button" class="pill" data-strategy="ALL">🔥 All Combined</button>
-            </div>
-          </div>
-
-          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-            <div style="display: flex; align-items: center; gap: 6px; background: #ffffff; padding: 5px 12px; border-radius: 8px; border: 1px solid rgba(168, 142, 110, 0.35); box-shadow: 0 2px 6px rgba(70, 55, 35, 0.04);">
-              <span style="font-size: 0.74rem; color: #78716c; font-weight: 700;">Target:</span>
-              <input type="number" id="backtest-target-pct" value="5.0" step="0.5" min="0.5" max="50" style="width: 48px; background: transparent; border: none; color: #1c1917; font-weight: 800; text-align: center; outline: none; font-size: 0.88rem;">
-              <span style="color: #a8a29e; font-size: 0.76rem; font-weight: 700;">%</span>
-            </div>
-
-            <div style="display: flex; align-items: center; gap: 6px; background: #ffffff; padding: 5px 12px; border-radius: 8px; border: 1px solid rgba(168, 142, 110, 0.35); box-shadow: 0 2px 6px rgba(70, 55, 35, 0.04);">
-              <span style="font-size: 0.74rem; color: #78716c; font-weight: 700;">Stop Loss:</span>
-              <input type="number" id="backtest-stoploss-pct" value="3.0" step="0.5" min="0.5" max="30" style="width: 48px; background: transparent; border: none; color: #1c1917; font-weight: 800; text-align: center; outline: none; font-size: 0.88rem;">
-              <span style="color: #a8a29e; font-size: 0.76rem; font-weight: 700;">%</span>
-            </div>
-
-            <div style="display: flex; align-items: center; gap: 6px; background: #ffffff; padding: 5px 12px; border-radius: 8px; border: 1px solid rgba(168, 142, 110, 0.35); box-shadow: 0 2px 6px rgba(70, 55, 35, 0.04);">
-              <select id="backtest-direction-select" style="background: transparent; border: none; color: #1c1917; font-size: 0.76rem; font-weight: 700; outline: none; cursor: pointer;">
-                <option value="" style="background: #ffffff; color: #1c1917;">Both ⇅</option>
-                <option value="buy" style="background: #ffffff; color: #15803d;">Long Only 🟢</option>
-                <option value="sell" style="background: #ffffff; color: #b91c1c;">Short Only 🔴</option>
-              </select>
+          <div class="trending-pills-row bt-quick-watch">
+            <span class="trending-label">Quick:</span>
+            <div class="pill-group">
+              <button type="button" class="pill" onclick="App.Backtester.quickPickStock('TVSMOTOR')">TVSMOTOR</button>
+              <button type="button" class="pill" onclick="App.Backtester.quickPickStock('360ONE')">360ONE</button>
+              <button type="button" class="pill" onclick="App.Backtester.quickPickStock('RELIANCE')">RELIANCE</button>
+              <button type="button" class="pill" onclick="App.Backtester.quickPickStock('TRENT')">TRENT</button>
+              <button type="button" class="pill" onclick="App.Backtester.quickPickStock('TATAMOTORS')">TATAMOTORS</button>
             </div>
           </div>
         </div>
-
-
-        <!-- Time Period & Date Range Selection Row -->
-        <div class="cmd-period-row" style="display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed rgba(168, 142, 110, 0.25); flex-wrap: wrap;">
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <span style="font-size: 0.74rem; font-weight: 800; color: #78716c; text-transform: uppercase; letter-spacing: 0.04em;">Time Horizon:</span>
-            <div class="pill-group" id="backtest-period-group">
-              <button type="button" class="pill" data-period="3mo">3M</button>
-              <button type="button" class="pill" data-period="6mo">6M</button>
-              <button type="button" class="pill active" data-period="1y">1Y</button>
-              <button type="button" class="pill" data-period="2y">2Y</button>
-              <button type="button" class="pill" data-period="3y">3Y</button>
-              <button type="button" class="pill" data-period="5y">5Y</button>
-              <button type="button" class="pill" data-period="max">Max</button>
-            </div>
-          </div>
-
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <span style="font-size: 0.74rem; color: #78716c; font-weight: 700;">Custom Date Range:</span>
-            <div style="display: flex; align-items: center; gap: 6px; background: #ffffff; padding: 4px 10px; border-radius: 8px; border: 1px solid rgba(168, 142, 110, 0.35); box-shadow: 0 2px 6px rgba(70, 55, 35, 0.04);">
-              <span style="font-size: 0.70rem; color: #78716c; font-weight: 700;">From</span>
-              <input type="date" id="backtest-start-date" style="background: transparent; border: none; color: #1c1917; font-size: 0.76rem; outline: none; cursor: pointer; color-scheme: light; font-weight: 700;">
-            </div>
-            <div style="display: flex; align-items: center; gap: 6px; background: #ffffff; padding: 4px 10px; border-radius: 8px; border: 1px solid rgba(168, 142, 110, 0.35); box-shadow: 0 2px 6px rgba(70, 55, 35, 0.04);">
-              <span style="font-size: 0.70rem; color: #78716c; font-weight: 700;">To</span>
-              <input type="date" id="backtest-end-date" style="background: transparent; border: none; color: #1c1917; font-size: 0.76rem; outline: none; cursor: pointer; color-scheme: light; font-weight: 700;">
-            </div>
-            <button type="button" class="btn-subtle" style="padding: 4px 8px; font-size: 0.72rem;" onclick="App.Backtester.clearDateRange()">Reset</button>
-          </div>
-        </div>
-
-
-        <!-- Quick Trending Bar -->
-        <div class="trending-pills-row" style="margin-top: 12px;">
-          <span class="trending-label">⭐ Quick Watch:</span>
-          <div class="pill-group">
-            <button type="button" class="pill" onclick="App.Backtester.quickPickStock('TVSMOTOR')">TVSMOTOR</button>
-            <button type="button" class="pill" onclick="App.Backtester.quickPickStock('360ONE')">360ONE</button>
-            <button type="button" class="pill" onclick="App.Backtester.quickPickStock('RELIANCE')">RELIANCE</button>
-            <button type="button" class="pill" onclick="App.Backtester.quickPickStock('TRENT')">TRENT</button>
-            <button type="button" class="pill" onclick="App.Backtester.quickPickStock('TATAMOTORS')">TATAMOTORS</button>
-          </div>
-        </div>
-
       </div>
 
-      <!-- Strategy Performance KPI Ribbon -->
-      <div id="backtest-kpi-banner" class="strategy-hero-banner" style="margin-bottom: 20px;">
+      <!-- Compact 4-Card Strategy KPI Strip -->
+      <div id="backtest-kpi-banner" class="strategy-hero-banner bt-kpi-compact">
         <div class="kpi-card">
-          <div class="kpi-label">TOTAL TRADES</div>
+          <div class="kpi-label">TRADES</div>
           <div class="kpi-val" id="bt-kpi-total-trades">--</div>
-          <div class="kpi-sub" id="bt-kpi-trades-sub">Simulated executions</div>
+          <div class="kpi-sub" id="bt-kpi-trades-sub">Simulated</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">WIN RATE</div>
           <div class="kpi-val" id="bt-kpi-win-rate">--%</div>
-          <div class="kpi-sub" id="bt-kpi-win-sub">Profitable trades</div>
+          <div class="kpi-sub" id="bt-kpi-win-sub">Profitable</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">PROFIT FACTOR</div>
-          <div class="kpi-val" id="bt-kpi-profit-factor">--</div>
-          <div class="kpi-sub">Gross Win / Gross Loss</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">CUMULATIVE RETURN</div>
+          <div class="kpi-label">RETURN</div>
           <div class="kpi-val" id="bt-kpi-net-return">--%</div>
-          <div class="kpi-sub">Net strategy yield</div>
+          <div class="kpi-sub">PF: <span id="bt-kpi-profit-factor">--</span></div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">MAX DRAWDOWN</div>
+          <div class="kpi-label">MAX DD</div>
           <div class="kpi-val" id="bt-kpi-max-drawdown">--%</div>
-          <div class="kpi-sub">Peak-to-trough risk</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">AVG HOLDING</div>
-          <div class="kpi-val" id="bt-kpi-avg-days">--</div>
-          <div class="kpi-sub">Trading sessions</div>
+          <div class="kpi-sub">Avg: <span id="bt-kpi-avg-days">--</span></div>
         </div>
       </div>
 
-
-      <!-- Split Workspace: Left = Trades Stream, Right = Dedicated Trade & Rule Inspector -->
-
-      <div class="news-split-workspace">
-        <!-- Left: Trade Ledger / Stream -->
-        <div class="news-headlines-column">
+      <!-- Split Workspace: Trades Strip + Compact Inspector -->
+      <div class="news-split-workspace bt-workspace-clean">
+        <div class="news-headlines-column bt-ledger-col">
           <div class="column-header-row">
-            <h4 class="column-title">📋 Trade Ledger (<span id="backtest-trades-count">0 trades</span>)</h4>
-            <span class="column-subtitle" id="bt-universe-badge">No run yet</span>
+            <h4 class="column-title">Trades (<span id="backtest-trades-count">0</span>)</h4>
+            <span class="column-subtitle" id="bt-universe-badge">Ready</span>
           </div>
           <div id="backtest-trades-list" class="article-list-scrollable">
-            <div class="empty-cell" style="padding: 40px 15px; text-align: center; color: #64748b;">
-              Select a stock or watchlist above and click <strong>🚀 Run Backtest</strong> to simulate executions.
+            <div class="empty-cell" style="padding: 24px 12px; text-align: center; color: #64748b;">
+              Tap <strong>Run Test</strong> above to simulate trades.
             </div>
           </div>
         </div>
 
-        <!-- Right: Inspector Terminal -->
         <div class="news-terminal-column">
-          <div class="ai-terminal-panel">
+          <div class="ai-terminal-panel bt-inspector-clean">
             <div class="terminal-header-bar">
               <div class="term-left-meta">
-                <span class="term-bot-avatar">🧪</span>
                 <div>
-                  <h4 class="term-ticker-name" id="bt-inspect-title">Strategy Trade Inspector</h4>
-                  <p class="term-sub-status" id="bt-inspect-sub">Select any simulated trade on the left to examine exact entry/exit levels</p>
+                  <h4 class="term-ticker-name" id="bt-inspect-title">Trade Inspector</h4>
+                  <p class="term-sub-status" id="bt-inspect-sub">Select any simulated trade to inspect</p>
                 </div>
               </div>
-              <div class="term-pill-options">
-                <button type="button" class="term-pill active" id="btn-bt-tab-diag" onclick="App.Backtester.switchInspectorTab('diag')">📊 Trade Diagnostic</button>
-                <button type="button" class="term-pill" id="btn-bt-tab-chart" onclick="App.Backtester.switchInspectorTab('chart')">🕯️ Candle Chart</button>
-                <button type="button" class="term-pill" id="btn-bt-tab-rules" onclick="App.Backtester.switchInspectorTab('rules')">📜 Strategy Rules</button>
-                <button type="button" class="term-pill" id="btn-bt-tab-analytics" onclick="App.Backtester.switchInspectorTab('analytics')">📈 Payoff Analytics</button>
+              <div class="term-pill-options bt-inspector-tabs">
+                <button type="button" class="term-pill active" id="btn-bt-tab-diag" onclick="App.Backtester.switchInspectorTab('diag')">Trade</button>
+                <button type="button" class="term-pill" id="btn-bt-tab-chart" onclick="App.Backtester.switchInspectorTab('chart')">Chart</button>
+                <button type="button" class="term-pill" id="btn-bt-tab-rules" onclick="App.Backtester.switchInspectorTab('rules')">Rules</button>
+                <button type="button" class="term-pill" id="btn-bt-tab-analytics" onclick="App.Backtester.switchInspectorTab('analytics')">Stats</button>
               </div>
             </div>
 
@@ -1228,7 +1144,7 @@
             <div id="bt-pane-chart" class="term-tab-pane" style="display: none; padding: 16px;">
               <div class="chart-controls-toolbar" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
                 <div style="display: flex; align-items: center; gap: 8px;">
-                  <span id="bt-chart-trade-title" style="font-weight: 800; color: #1c1917; font-size: 0.95rem;">-- • Trade Candle</span>
+                  <span id="bt-chart-trade-title" class="bt-chart-trade-title">-- • Trade Candle</span>
                   <span id="bt-chart-trade-badge" class="badge badge-bullish">BUY</span>
                 </div>
                 <div style="display: flex; gap: 6px; align-items: center;">
@@ -1239,55 +1155,55 @@
                   </button>
                 </div>
               </div>
-              <div id="bt-trade-chart-container" style="width: 100%; height: 420px; border-radius: 12px; overflow: hidden; background: #ffffff; border: 1px solid rgba(168, 142, 110, 0.28); box-shadow: 0 4px 20px rgba(70, 55, 35, 0.05); position: relative;">
-                <div id="bt-chart-loading" style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(255, 252, 247, 0.9); z-index: 10;">
-                  <span style="color: #78716c; font-weight: 700; font-size: 0.84rem;">Loading historical candlesticks...</span>
+              <div id="bt-trade-chart-container" class="bt-trade-chart-container">
+                <div id="bt-chart-loading" class="bt-chart-loading">
+                  <span class="bt-chart-loading-text">Loading historical candlesticks...</span>
                 </div>
               </div>
-              <div style="margin-top: 12px; display: flex; justify-content: space-between; align-items: center; font-size: 0.76rem; color: #78716c; flex-wrap: wrap; gap: 8px;">
-                <div style="display: flex; gap: 14px; flex-wrap: wrap; font-weight: 700;">
+              <div class="bt-chart-legend-row">
+                <div class="bt-chart-legend-items">
                   <span style="display: flex; align-items: center; gap: 4px;"><span style="color: #15803d;">▲</span> Entry Candle</span>
                   <span style="display: flex; align-items: center; gap: 4px;"><span style="color: #b91c1c;">▼</span> Exit Candle</span>
                   <span style="display: flex; align-items: center; gap: 4px;"><span style="display: inline-block; width: 12px; height: 2px; background: #15803d;"></span> Target Level</span>
                   <span style="display: flex; align-items: center; gap: 4px;"><span style="display: inline-block; width: 12px; height: 2px; background: #b91c1c;"></span> Stop Loss Level</span>
                 </div>
-                <span style="color: #a8a29e; font-weight: 600;">Scroll wheel to zoom • Drag to pan • Hover over candle for OHLC</span>
+                <span class="bt-chart-hint">Scroll wheel to zoom • Drag to pan • Hover over candle for OHLC</span>
               </div>
             </div>
 
             <!-- Inspector Tab 3: Strategy Rules & Mechanics -->
             <div id="bt-pane-rules" class="term-tab-pane" style="display: none; padding: 16px;">
-              <div class="strategy-rules-card" style="background: #ffffff; border: 1px solid rgba(168, 142, 110, 0.28); border-radius: 12px; padding: 18px 20px; line-height: 1.65; box-shadow: 0 4px 16px rgba(70, 55, 35, 0.05);">
-                <h4 style="color: #92400e; margin-bottom: 8px; font-weight: 800;">⚡ Rob Booker Knoxville Divergence Rules</h4>
-                <p style="color: #44403c; font-size: 0.85rem; margin-bottom: 12px;">
+              <div class="strategy-rules-card">
+                <h4 class="bt-rules-heading">⚡ Rob Booker Knoxville Divergence Rules</h4>
+                <p class="bt-rules-desc">
                   Knoxville Divergence detects exhaustion points where price makes a new high/low, but Momentum oscillator diverges.
                 </p>
-                <ul style="color: #57534e; font-size: 0.82rem; margin-left: 18px; margin-bottom: 16px;">
+                <ul class="bt-rules-list">
                   <li><strong>Buy Signal (Day 1):</strong> Bullish Knoxville divergence line triggers on daily chart.</li>
-                  <li><strong>Buy Confirmation (Day 2):</strong> Must be a <strong>Green Candle</strong> (<code style="color: #15803d; background: rgba(21,128,61,0.08); padding: 2px 6px; border-radius: 4px;">Close[Day 2] &gt; Open[Day 2]</code>) that opens and closes higher than Day 1 (<code style="color: #0369a1; background: rgba(3,105,161,0.08); padding: 2px 6px; border-radius: 4px;">Close[Day 2] &gt; Close[Day 1]</code>). Stop Loss is locked at <code style="color: #b91c1c; background: rgba(185,28,28,0.08); padding: 2px 6px; border-radius: 4px;">Low[Day 2]</code>.</li>
-                  <li><strong>Buy Entry (Day 3+ Crossing):</strong> Whenever price crosses above Day 2's High (<code style="color: #15803d; background: rgba(21,128,61,0.08); padding: 2px 6px; border-radius: 4px;">High &ge; High[Day 2]</code>), BUY the stock immediately. (Invalidated if price drops below Day 2 Stop Loss before crossing).</li>
+                  <li><strong>Buy Confirmation (Day 2):</strong> Must be a <strong>Green Candle</strong> (<code class="bt-rule-code bt-code-bull">Close[Day 2] &gt; Open[Day 2]</code>) that opens and closes higher than Day 1 (<code class="bt-rule-code bt-code-info">Close[Day 2] &gt; Close[Day 1]</code>). Stop Loss is locked at <code class="bt-rule-code bt-code-bear">Low[Day 2]</code>.</li>
+                  <li><strong>Buy Entry (Day 3+ Crossing):</strong> Whenever price crosses above Day 2's High (<code class="bt-rule-code bt-code-bull">High &ge; High[Day 2]</code>), BUY the stock immediately. (Invalidated if price drops below Day 2 Stop Loss before crossing).</li>
                   <li><strong>Sell Signal (Day 1):</strong> Bearish Knoxville divergence line triggers on daily chart.</li>
-                  <li><strong>Sell Confirmation (Day 2):</strong> Must be a <strong>Red Candle</strong> (<code style="color: #b91c1c; background: rgba(185,28,28,0.08); padding: 2px 6px; border-radius: 4px;">Close[Day 2] &lt; Open[Day 2]</code>) that opens and closes lower than Day 1 (<code style="color: #0369a1; background: rgba(3,105,161,0.08); padding: 2px 6px; border-radius: 4px;">Close[Day 2] &lt; Close[Day 1]</code>). Stop Loss is locked at <code style="color: #b91c1c; background: rgba(185,28,28,0.08); padding: 2px 6px; border-radius: 4px;">High[Day 2]</code>.</li>
-                  <li><strong>Sell Entry (Day 3+ Crossing):</strong> Whenever price crosses below Day 2's Low (<code style="color: #b91c1c; background: rgba(185,28,28,0.08); padding: 2px 6px; border-radius: 4px;">Low &le; Low[Day 2]</code>), SELL the stock immediately. (Invalidated if price rises above Day 2 Stop Loss before crossing).</li>
+                  <li><strong>Sell Confirmation (Day 2):</strong> Must be a <strong>Red Candle</strong> (<code class="bt-rule-code bt-code-bear">Close[Day 2] &lt; Open[Day 2]</code>) that opens and closes lower than Day 1 (<code class="bt-rule-code bt-code-info">Close[Day 2] &lt; Close[Day 1]</code>). Stop Loss is locked at <code class="bt-rule-code bt-code-bear">High[Day 2]</code>.</li>
+                  <li><strong>Sell Entry (Day 3+ Crossing):</strong> Whenever price crosses below Day 2's Low (<code class="bt-rule-code bt-code-bear">Low &le; Low[Day 2]</code>), SELL the stock immediately. (Invalidated if price rises above Day 2 Stop Loss before crossing).</li>
                 </ul>
 
-                <h4 style="color: #15803d; margin-bottom: 8px; font-weight: 800;">🟢 Dual RSI Extreme Rules</h4>
-                <ul style="color: #57534e; font-size: 0.82rem; margin-left: 18px; margin-bottom: 16px;">
+                <h4 class="bt-rules-subhead bt-sub-bull">🟢 Dual RSI Extreme Rules</h4>
+                <ul class="bt-rules-list">
                   <li><strong>Buy Signal:</strong> Both 14-period RSI and 14-period RSI-SMA drop below <strong>30.0</strong> (Extreme Oversold).</li>
                   <li><strong>Sell Signal:</strong> Both 14-period RSI and 14-period RSI-SMA rise above <strong>70.0</strong> (Extreme Overbought).</li>
                 </ul>
 
-                <h4 style="color: #b45309; margin-bottom: 8px; font-weight: 800;">📈 200 SMA Touch / Crossover Rules</h4>
-                <ul style="color: #57534e; font-size: 0.82rem; margin-left: 18px; margin-bottom: 16px;">
+                <h4 class="bt-rules-subhead bt-sub-warn">📈 200 SMA Touch / Crossover Rules</h4>
+                <ul class="bt-rules-list">
                   <li><strong>Bullish Crossover:</strong> Daily price crosses from below the 200-day Simple Moving Average to close above it.</li>
                   <li><strong>Bearish Crossover:</strong> Daily price crosses from above the 200-day SMA to close below it.</li>
                 </ul>
 
-                <h4 style="color: #b91c1c; margin-bottom: 8px; font-weight: 800;">🎯 Exit &amp; Risk Controls</h4>
-                <ul style="color: #57534e; font-size: 0.82rem; margin-left: 18px;">
+                <h4 class="bt-rules-subhead bt-sub-bear">🎯 Exit &amp; Risk Controls</h4>
+                <ul class="bt-rules-list bt-rules-list-last">
                   <li><strong>Target Exit:</strong> Position automatically closes when price reaches the configured Target % gain.</li>
                   <li><strong>Stop Loss Exit:</strong> Position automatically closes when price touches the Stop Loss threshold (or predetermined signal candle Low/High for Knoxville). No premature selling in minor loss.</li>
-                  <li><strong>Time Exit (12–15 Days Profitable):</strong> If held for 12–15 trading sessions and the trade is in positive profit (<code style="color: #15803d; background: rgba(21,128,61,0.08); padding: 2px 6px; border-radius: 4px;">PnL &gt; 0%</code>), exit to lock in profits.</li>
+                  <li><strong>Time Exit (12–15 Days Profitable):</strong> If held for 12–15 trading sessions and the trade is in positive profit (<code class="bt-rule-code bt-code-bull">PnL &gt; 0%</code>), exit to lock in profits.</li>
                 </ul>
               </div>
             </div>
@@ -1304,6 +1220,259 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <!-- ================================================================= -->
+    <!-- 5. F&O Clean Live Terminal (Chart-First Minimal Redesign)         -->
+    <!-- ================================================================= -->
+    <section id="section-mcx" class="view-section" style="display: none;">
+
+      <!-- Live Signal Notification Banner (Visible Only When Signal Triggers) -->
+      <div id="mcx-alert-banner" class="mcx-alert-banner" style="display: none; margin-bottom: 12px;">
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <span style="font-size: 1.25rem;" id="mcx-banner-icon">🚨</span>
+          <div>
+            <div id="mcx-banner-title" class="mcx-banner-title">NEW F&amp;O SIGNAL DETECTED!</div>
+            <div id="mcx-banner-desc" class="mcx-banner-desc">Crude Oil 15m signal confirmed.</div>
+          </div>
+        </div>
+        <button type="button" class="btn-subtle btn-xs" onclick="document.querySelector('#mcx-alert-banner').style.display='none'">Dismiss</button>
+      </div>
+
+      <!-- Compact Live Watchlist Strip (Tap Instrument or Mini TF Pill to Focus Chart) -->
+      <div class="mcx-ticker-strip" aria-label="F&O Live Quotes">
+        <div id="mcx-card-CRUDEOIL" class="mcx-commodity-card mcx-ticker-tile active" onclick="App.MCX.selectChartCommodity('CRUDEOIL')">
+          <div class="mcx-tile-top">
+            <span class="mcx-tile-name">🛢️ Crude Oil</span>
+            <span id="mcx-change-CRUDEOIL" class="mcx-comm-change mcx-tile-chg">--</span>
+          </div>
+          <div id="mcx-price-CRUDEOIL" class="mcx-comm-price mcx-tile-price">--</div>
+          <div class="mcx-tile-tfs">
+            <span id="mcx-signal-CRUDEOIL-15m" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('CRUDEOIL', '15m')">15m</span>
+            <span id="mcx-signal-CRUDEOIL-1h" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('CRUDEOIL', '1h')">1h</span>
+            <span id="mcx-signal-CRUDEOIL-3h" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('CRUDEOIL', '3h')">3h</span>
+          </div>
+        </div>
+
+        <div id="mcx-card-GOLD" class="mcx-commodity-card mcx-ticker-tile" onclick="App.MCX.selectChartCommodity('GOLD')">
+          <div class="mcx-tile-top">
+            <span class="mcx-tile-name">🪙 Gold</span>
+            <span id="mcx-change-GOLD" class="mcx-comm-change mcx-tile-chg">--</span>
+          </div>
+          <div id="mcx-price-GOLD" class="mcx-comm-price mcx-tile-price">--</div>
+          <div class="mcx-tile-tfs">
+            <span id="mcx-signal-GOLD-15m" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('GOLD', '15m')">15m</span>
+            <span id="mcx-signal-GOLD-1h" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('GOLD', '1h')">1h</span>
+            <span id="mcx-signal-GOLD-3h" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('GOLD', '3h')">3h</span>
+          </div>
+        </div>
+
+        <div id="mcx-card-SILVER" class="mcx-commodity-card mcx-ticker-tile" onclick="App.MCX.selectChartCommodity('SILVER')">
+          <div class="mcx-tile-top">
+            <span class="mcx-tile-name">🥈 Silver</span>
+            <span id="mcx-change-SILVER" class="mcx-comm-change mcx-tile-chg">--</span>
+          </div>
+          <div id="mcx-price-SILVER" class="mcx-comm-price mcx-tile-price">--</div>
+          <div class="mcx-tile-tfs">
+            <span id="mcx-signal-SILVER-15m" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('SILVER', '15m')">15m</span>
+            <span id="mcx-signal-SILVER-1h" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('SILVER', '1h')">1h</span>
+            <span id="mcx-signal-SILVER-3h" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('SILVER', '3h')">3h</span>
+          </div>
+        </div>
+
+        <div id="mcx-card-NIFTY50" class="mcx-commodity-card mcx-ticker-tile" onclick="App.MCX.selectChartCommodity('NIFTY50')">
+          <div class="mcx-tile-top">
+            <span class="mcx-tile-name">📈 NIFTY 50</span>
+            <span id="mcx-change-NIFTY50" class="mcx-comm-change mcx-tile-chg">--</span>
+          </div>
+          <div id="mcx-price-NIFTY50" class="mcx-comm-price mcx-tile-price">--</div>
+          <div class="mcx-tile-tfs">
+            <span id="mcx-signal-NIFTY50-15m" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('NIFTY50', '15m')">15m</span>
+            <span id="mcx-signal-NIFTY50-1h" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('NIFTY50', '1h')">1h</span>
+            <span id="mcx-signal-NIFTY50-3h" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('NIFTY50', '3h')">3h</span>
+          </div>
+        </div>
+
+        <div id="mcx-card-BANKNIFTY" class="mcx-commodity-card mcx-ticker-tile" onclick="App.MCX.selectChartCommodity('BANKNIFTY')">
+          <div class="mcx-tile-top">
+            <span class="mcx-tile-name">🏦 BANKNIFTY</span>
+            <span id="mcx-change-BANKNIFTY" class="mcx-comm-change mcx-tile-chg">--</span>
+          </div>
+          <div id="mcx-price-BANKNIFTY" class="mcx-comm-price mcx-tile-price">--</div>
+          <div class="mcx-tile-tfs">
+            <span id="mcx-signal-BANKNIFTY-15m" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('BANKNIFTY', '15m')">15m</span>
+            <span id="mcx-signal-BANKNIFTY-1h" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('BANKNIFTY', '1h')">1h</span>
+            <span id="mcx-signal-BANKNIFTY-3h" class="badge mcx-tf-badge" onclick="event.stopPropagation(); App.MCX.selectSymbolTimeframe('BANKNIFTY', '3h')">3h</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Hero Live Candlestick Chart Section (Front and Center) -->
+      <div class="mcx-chart-card">
+        <div class="mcx-chart-header">
+          <!-- Left: Clean Instrument Title, Price & Live Telemetry -->
+          <div class="mcx-chart-head-left">
+            <span id="mcx-chart-icon" class="mcx-hero-icon">🛢️</span>
+            <div class="mcx-hero-meta">
+              <div class="mcx-hero-title-row">
+                <h3 id="mcx-chart-title" class="mcx-chart-title">Crude Oil (15m)</h3>
+                <span id="mcx-chart-curr-price" class="mcx-chart-curr-price">₹ --</span>
+                <span id="mcx-chart-source-badge" class="badge mcx-source-badge">LIVE</span>
+              </div>
+              <div class="mcx-hero-sub-row">
+                <span id="mcx-chart-indicator-stats" class="mcx-chart-stats">RSI: -- | Mom: --</span>
+                <span id="mcx-chart-active-lines-badge" class="badge mcx-rays-badge" style="display: none;"></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Timeframe Switcher + Single Options Toggle -->
+          <div class="mcx-chart-controls">
+            <div class="pill-group mcx-pill-group" role="group" aria-label="Timeframe">
+              <button id="btn-mcx-tf-15m" class="pill active" onclick="App.MCX.selectChartTimeframe('15m')">15m</button>
+              <button id="btn-mcx-tf-1h" class="pill" onclick="App.MCX.selectChartTimeframe('1h')">1h</button>
+              <button id="btn-mcx-tf-3h" class="pill" onclick="App.MCX.selectChartTimeframe('3h')">3h</button>
+            </div>
+
+            <button id="btn-mcx-paper-trade" type="button" class="btn-primary mcx-paper-trade-btn" onclick="App.MCX.openPaperTrade()" title="Place MCX / F&amp;O paper trade for active symbol">
+              <span>📝 Trade</span>
+            </button>
+
+            <button id="btn-mcx-tools" type="button" class="btn-subtle mcx-tools-btn" onclick="App.MCX.toggleTools()" title="Chart options &amp; indicator settings" aria-label="Chart Options">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+              <span class="mcx-tools-btn-lbl">Options</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Collapsible Clean Options Grid (Hidden by Default) -->
+        <div id="mcx-tools-drawer" class="mcx-tools-drawer" style="display: none;">
+          <div class="mcx-tools-top">
+            <div class="pill-group mcx-pill-group mcx-mode-switch">
+              <button id="btn-mcx-mode-knox" class="pill active" onclick="App.MCX.setChartMode('knox')">Live Chart</button>
+              <button id="btn-mcx-mode-tv" class="pill" onclick="App.MCX.setChartMode('tv')">TradingView</button>
+            </div>
+
+            <div class="mcx-tools-top-actions">
+              <a id="btn-open-tv-chart" href="https://in.tradingview.com/chart/?symbol=MCX:CRUDEOIL1!" target="_blank" rel="noopener noreferrer" class="btn-subtle btn-xs mcx-tv-mini-link">
+                <span id="btn-open-tv-chart-text">TradingView</span>
+                <span>↗</span>
+              </a>
+              <button id="btn-mcx-refresh" type="button" class="btn-primary btn-xs" onclick="App.MCX.pollOverview(true)">↻ Refresh</button>
+            </div>
+          </div>
+
+          <div class="mcx-tools-grid">
+            <button id="btn-mcx-knox-settings" type="button" class="btn-subtle btn-xs mcx-tool-tile" onclick="App.MCX.toggleKnoxSettings()" title="Indicator settings">
+              <span>🎛️</span>
+              <span id="mcx-knox-settings-label">Settings (200 · 14 · 20)</span>
+            </button>
+
+            <button id="btn-mcx-sound" type="button" class="btn-subtle btn-xs mcx-tool-tile" onclick="App.MCX.toggleSound()">
+              <span id="mcx-sound-icon">🔊</span>
+              <span id="mcx-sound-text">Sound: ON</span>
+            </button>
+
+            <button id="btn-mcx-autofetch" type="button" class="btn-subtle btn-xs mcx-tool-tile mcx-autofetch-btn" onclick="App.MCX.toggleAutoFetch()">⚡ Auto-Fetch: ON (8s)</button>
+          </div>
+
+          <!-- Indicator Settings Strip -->
+          <div id="mcx-knox-settings-panel" class="mcx-knox-settings-panel" style="display: none;">
+            <div class="mcx-knox-settings-title">
+              <span>⚙️</span>
+              <strong>Parameters</strong>
+              <span class="mcx-knox-settings-sub">Inputs</span>
+            </div>
+            <div class="mcx-knox-settings-fields">
+              <label class="mcx-knox-input-pill" for="mcx-input-bars-back">
+                <span>Bars Back</span>
+                <input id="mcx-input-bars-back" class="mcx-knox-input" type="number" value="200" min="10" max="500" step="1">
+              </label>
+              <label class="mcx-knox-input-pill" for="mcx-input-rsi-period">
+                <span>RSI Period</span>
+                <input id="mcx-input-rsi-period" class="mcx-knox-input" type="number" value="14" min="2" max="100" step="1">
+              </label>
+              <label class="mcx-knox-input-pill" for="mcx-input-mom-period">
+                <span>Momentum Period</span>
+                <input id="mcx-input-mom-period" class="mcx-knox-input" type="number" value="20" min="2" max="100" step="1">
+              </label>
+            </div>
+            <div class="mcx-knox-settings-actions">
+              <span id="mcx-knox-settings-status" class="mcx-knox-settings-status"></span>
+              <button type="button" class="btn-subtle btn-xs" onclick="App.MCX.resetKnoxSettings()">Defaults</button>
+              <button type="button" class="btn-primary btn-xs" onclick="App.MCX.applyKnoxSettings()">Ok</button>
+            </div>
+          </div>
+
+          <div class="mcx-drawer-legend">
+            <span><span class="mcx-ray-swatch bear"></span> Red = Divergence Lines</span>
+            <button id="btn-mcx-test" type="button" class="btn-subtle btn-xs" onclick="App.MCX.sendTestAlert()">Test Alert</button>
+          </div>
+        </div>
+
+        <!-- Mode 1: Official Embedded TradingView Advanced Real-Time Chart -->
+        <div id="mcx-tv-chart-wrapper" style="display: none;">
+          <div class="mcx-toolbar-strip mcx-tv-note">
+            <span id="mcx-tv-feed-note">📈 Streaming TradingView Live Benchmark</span>
+            <button type="button" class="btn-subtle btn-xs" onclick="App.MCX.renderTradingViewWidget(true)">🔄 Reload</button>
+          </div>
+          <div id="mcx-tv-widget-host" class="mcx-tv-host"></div>
+        </div>
+
+        <!-- Mode 2: Live F&O / MCX Chart -->
+        <div id="mcx-knox-chart-wrapper" style="display: block;">
+          <!-- Real F&O Interactive Chart Container -->
+          <div id="mcx-chart-container" class="mcx-chart-host">
+            <div id="mcx-chart-loading" class="mcx-chart-loading">
+              <span class="mcx-chart-loading-text">Loading live F&amp;O chart…</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="mcx-chart-footer">
+          <span id="mcx-chart-last-sync" class="mcx-chart-sync">Live Sync</span>
+          <div class="mcx-footer-actions">
+            <button type="button" class="btn-subtle btn-xs" onclick="App.MCX.fitChart()">🔍 Fit</button>
+            <button id="btn-toggle-knox-lines" type="button" class="btn-subtle btn-xs" onclick="App.MCX.toggleKnoxLines()">Toggle Lines</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Compact Real-Time Alerts Log -->
+      <div class="table-container mcx-alerts-card">
+        <div class="mcx-alerts-header">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 1.1rem;">🔔</span>
+            <h3 class="mcx-alerts-title">Signals Log</h3>
+            <span id="mcx-alerts-count" class="badge mcx-alerts-badge">0 Signals</span>
+          </div>
+        </div>
+
+        <div style="overflow-x: auto;">
+          <table class="data-table" style="width: 100%; border-collapse: collapse;">
+            <thead>
+              <tr>
+                <th style="text-align: left; padding: 10px 14px;">Time</th>
+                <th style="text-align: left; padding: 10px 14px;">Instrument</th>
+                <th style="text-align: center; padding: 10px 14px;">TF</th>
+                <th style="text-align: left; padding: 10px 14px;">Signal</th>
+                <th style="text-align: right; padding: 10px 14px;">Price</th>
+                <th id="mcx-th-rsi" style="text-align: right; padding: 10px 14px;">RSI (14)</th>
+                <th id="mcx-th-mom" style="text-align: right; padding: 10px 14px;">Momentum (20)</th>
+                <th style="text-align: center; padding: 10px 14px;">Chart</th>
+              </tr>
+            </thead>
+            <tbody id="mcx-alerts-tbody">
+              <tr>
+                <td colspan="8" class="mcx-alerts-empty">
+                  Monitoring 15m, 1h &amp; 3h F&amp;O charts. New signals appear here automatically.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
     </section>
 
   </main>
@@ -1396,7 +1565,7 @@
         <button type="button" class="btn-icon-close" onclick="App.Auth.closeLinkModal()">&times;</button>
       </div>
       <div style="padding: 20px 16px;">
-        <p style="font-size: 0.86rem; color: #57534e; margin-bottom: 16px; line-height: 1.5;">
+        <p class="modal-link-desc">
           Click below to link Google with your account <strong id="link-target-username">@jay</strong>. Your portfolio and trade journal will remain 100% intact.
         </p>
         <div id="link-google-btn-container" style="display: flex; justify-content: center; min-height: 44px; margin-bottom: 10px;"></div>
@@ -1405,9 +1574,313 @@
     </div>
   </div>
 
-  <!-- TradingView Lightweight Charts Library -->
-  <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
-  <script src="/static/app.js?v=85.0"></script>
+  <!-- Mobile Install / Connect Modal Dialog (Android & iOS) -->
+  <div id="modal-mobile-app" class="modal-backdrop" style="display: none; z-index: 10000;">
+    <div class="modal-dialog-card mobile-app-modal-card" style="max-width: 480px;">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="modal-icon">📱</span>
+          <div>
+            <h3 class="modal-title">STRATLAB Mobile App (Android &amp; iOS)</h3>
+            <p class="modal-subtitle">Install full-screen on your phone or scan QR to open.</p>
+          </div>
+        </div>
+        <button type="button" class="btn-icon-close" onclick="App.Mobile.closeModal()">&times;</button>
+      </div>
+
+      <div class="mobile-app-modal-body">
+        <div id="mobile-install-cta-box" class="mobile-install-box" style="display: none;">
+          <button type="button" id="btn-pwa-install-now" class="btn-primary btn-full-width" onclick="App.Mobile.triggerInstall()">
+            <span>📲 Install STRATLAB App Now</span>
+          </button>
+        </div>
+
+        <div class="mobile-url-card">
+          <div class="mobile-url-label">Phone / App Access URL:</div>
+          <div class="mobile-url-row">
+            <code id="mobile-access-url" class="mobile-url-code">Loading...</code>
+            <button type="button" id="btn-copy-mobile-url" class="btn-subtle btn-xs" onclick="App.Mobile.copyUrl()">Copy</button>
+          </div>
+          <div id="mobile-lan-urls-wrap" class="mobile-lan-urls" style="display: none;"></div>
+        </div>
+
+        <div class="mobile-qr-wrap">
+          <canvas id="mobile-qr-canvas" width="168" height="168" style="display: none;"></canvas>
+          <div id="mobile-qr-fallback" class="mobile-qr-fallback">Scan or copy the URL above on your phone browser.</div>
+        </div>
+
+        <div class="mobile-guides-grid">
+          <div class="mobile-guide-card">
+            <div class="mobile-guide-title">🤖 Android (Chrome)</div>
+            <p>Open the URL above in Chrome, tap <strong>⋮ Menu &rarr; Install app</strong> (or Add to Home screen) to launch full-screen.</p>
+          </div>
+          <div class="mobile-guide-card">
+            <div class="mobile-guide-title">🍎 iPhone / iPad (Safari)</div>
+            <p>Open the URL above in <strong>Safari</strong>, tap <strong>Share (⬆️) &rarr; Add to Home Screen</strong> to run like a native iOS app.</p>
+          </div>
+        </div>
+
+        <div id="mobile-remote-note" class="mobile-remote-note">
+          <strong>4G/5G Anywhere:</strong> Run <code>start_mobile_tunnel.bat</code> on your PC for an instant HTTPS link, or deploy to Render/Railway using the included <code>render.yaml</code>.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Zerodha Kite API & Mobile Token Modal -->
+  <div id="modal-zerodha-connect" class="modal-backdrop" style="display: none;">
+    <div class="modal-dialog-card zerodha-modal-card" style="max-width: 460px;">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="modal-icon">🔗</span>
+          <div>
+            <h3 class="modal-title">Zerodha Kite API</h3>
+            <p class="modal-subtitle" id="zerodha-modal-status-sub">Configure API keys &amp; daily session from any device</p>
+          </div>
+        </div>
+        <button type="button" id="btn-close-zerodha-modal" class="btn-icon-close" onclick="App.MCX.closeZerodhaModal()">&times;</button>
+      </div>
+
+      <div class="zerodha-modal-body">
+        <div id="zerodha-modal-status-pill" class="zerodha-status-card">
+          Checking Zerodha status…
+        </div>
+
+        <!-- Step 1: Login -->
+        <div class="zerodha-step-box">
+          <div class="zerodha-step-title">1. Sign in with Zerodha</div>
+          <a id="btn-zerodha-open-login" href="https://kite.zerodha.com/connect/login?api_key=cngpaqcoo7jn60hw&v=3" target="_blank" rel="noopener noreferrer" class="btn-primary btn-full-width zerodha-login-link">
+            🔗 Open Zerodha Kite Login ↗
+          </a>
+          <p class="zerodha-step-hint">
+            On phone? If Zerodha redirects to <code>127.0.0.1</code> and fails to load, copy that full URL from your browser bar and paste it below.
+          </p>
+        </div>
+
+        <!-- Step 2: Paste Token / Callback URL -->
+        <div class="zerodha-step-box">
+          <label class="zerodha-step-title" for="zerodha-token-input">2. Paste Redirected URL or <code>request_token</code></label>
+          <div class="zerodha-inline-row">
+            <input id="zerodha-token-input" type="text" placeholder="Paste full URL or request_token…" autocomplete="off">
+            <button type="button" id="btn-zerodha-activate-token" class="btn-primary btn-xs" onclick="App.MCX.submitZerodhaToken()">Activate</button>
+          </div>
+        </div>
+
+        <!-- Step 3: API Key & Secret -->
+        <div class="zerodha-step-box">
+          <div class="zerodha-step-title">3. API Key &amp; Secret <span id="zerodha-key-masked-badge" class="zerodha-key-badge"></span></div>
+          <div class="zerodha-creds-fields">
+            <input id="zerodha-api-key-input" type="text" placeholder="Kite API Key (e.g. cngpaqcoo7jn60hw)" autocomplete="off">
+            <input id="zerodha-api-secret-input" type="password" placeholder="Kite API Secret" autocomplete="off">
+            <button type="button" id="btn-zerodha-save-keys" class="btn-subtle btn-full-width" onclick="App.MCX.saveZerodhaCredentials()">💾 Save API Key &amp; Secret</button>
+          </div>
+        </div>
+
+        <div id="zerodha-modal-feedback" class="wm-status-box" style="display: none;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Zerodha-Style Built-In Option Chain Modal (Paper Trading) -->
+  <div id="modal-option-chain" class="modal-backdrop oc-modal-backdrop" style="display: none;">
+    <div class="modal-dialog-card oc-modal-card">
+      <div class="oc-header">
+        <div class="oc-header-left">
+          <button type="button" id="btn-close-option-chain" class="kite-back-btn" style="display: inline-flex;" onclick="App.Paper.closeOptionChain()" aria-label="Close Option Chain">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+          </button>
+          <div class="oc-view-tabs">
+            <button type="button" id="btn-oc-view-ltp" class="oc-view-tab active" onclick="App.Paper.setOptionChainView('ltp')">LTP</button>
+            <button type="button" id="btn-oc-view-greeks" class="oc-view-tab" onclick="App.Paper.setOptionChainView('greeks')">Greeks</button>
+          </div>
+        </div>
+        <div class="oc-spot-summary">
+          <strong id="oc-spot-price">Spot: --</strong>
+        </div>
+      </div>
+
+      <div class="oc-search-row">
+        <span class="kite-search-icon">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+        </span>
+        <input type="text" id="oc-symbol-input" placeholder="Symbol (e.g. NIFTY, BANKNIFTY, RELIANCE)" value="NIFTY" autocomplete="off">
+        <button type="button" id="btn-oc-load" class="kite-search-go-btn" onclick="App.Paper.loadOptionChain()">Load</button>
+      </div>
+
+      <!-- Expiry Pill Tabs -->
+      <div id="oc-expiry-pills" class="oc-expiry-pills"></div>
+
+      <!-- 3-Column Call LTP | Strike | Put LTP Chain Table -->
+      <div class="oc-table-wrap">
+        <table class="oc-table">
+          <thead>
+            <tr>
+              <th id="oc-th-call">Call LTP</th>
+              <th>Strike</th>
+              <th id="oc-th-put">Put LTP</th>
+            </tr>
+          </thead>
+          <tbody id="oc-chain-tbody">
+            <tr><td colspan="3" class="empty-cell">Loading option chain…</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Bottom Telemetry Bar -->
+      <div class="oc-footer-stats">
+        <span>ATM <strong id="oc-stat-atm">--</strong></span>
+        <span>Lot <strong id="oc-stat-lot">--</strong></span>
+        <span>DTE <strong id="oc-stat-dte">--</strong></span>
+      </div>
+
+      <!-- Bottom Action Sheet When a Strike Cell is Tapped -->
+      <div id="oc-action-sheet" class="oc-action-sheet" style="display: none;">
+        <div class="oc-action-meta">
+          <strong id="oc-sel-contract">NIFTY 25650 PE</strong>
+          <span id="oc-sel-ltp" class="oc-sel-ltp">₹ --</span>
+        </div>
+        <div class="oc-action-btns">
+          <button type="button" id="btn-oc-buy" class="oc-buy-btn" onclick="App.Paper.executeFromOptionChain('BUY')">BUY</button>
+          <button type="button" id="btn-oc-sell" class="oc-sell-btn" onclick="App.Paper.executeFromOptionChain('SELL')">SELL</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Clean Watchlist Creator & Importer Modal (Root level so it overlays all drawers) -->
+  <div id="card-watchlist-manager" class="wl-modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="wm-modal-title">
+    <div class="wl-modal-card">
+      <div class="wl-modal-header">
+        <div>
+          <h3 id="wm-modal-title" class="wl-modal-title">Add Watchlist</h3>
+          <p class="wl-modal-sub">Create a custom list in seconds or import from TradingView</p>
+        </div>
+        <button id="btn-close-wm" class="wl-close-btn" type="button" title="Close" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="wl-mode-tabs">
+        <button type="button" id="btn-wl-tab-create" class="wl-mode-tab active" onclick="App.Screener.switchWatchlistMode('create')">Quick Create</button>
+        <button type="button" id="btn-wl-tab-tv" class="wl-mode-tab" onclick="App.Screener.switchWatchlistMode('tv')">TradingView URL</button>
+      </div>
+
+      <!-- Mode 1: Quick Create -->
+      <div id="wl-panel-create" class="wl-panel">
+        <div class="wl-field">
+          <label for="input-custom-wl-name">Watchlist Name</label>
+          <input type="text" id="input-custom-wl-name" placeholder="e.g. My Swing Picks" autocomplete="off">
+        </div>
+
+        <div class="wl-field">
+          <div class="wl-label-row">
+            <label for="input-custom-wl-tickers">Add Stocks (type or comma-separated)</label>
+            <button type="button" id="btn-wl-add-ticker" class="wl-inline-add-btn" onclick="App.Screener.addWatchlistTickersFromInput()">+ Add</button>
+          </div>
+          <input type="text" id="input-custom-wl-tickers" placeholder="e.g. RELIANCE, TCS, HDFCBANK" autocomplete="off">
+        </div>
+
+        <div class="wl-presets-row">
+          <span class="wl-presets-lbl">Quick fill:</span>
+          <button type="button" class="wl-preset-chip" onclick="App.Screener.addWatchlistPreset(['RELIANCE','TCS','HDFCBANK','INFY','ICICIBANK'])">+ Top 5</button>
+          <button type="button" class="wl-preset-chip" onclick="App.Screener.addWatchlistPreset(['HDFCBANK','ICICIBANK','SBIN','AXISBANK','KOTAKBANK'])">+ Banks</button>
+          <button type="button" class="wl-preset-chip" onclick="App.Screener.addWatchlistPreset(['TCS','INFY','WIPRO','HCLTECH','TECHM'])">+ IT</button>
+        </div>
+
+        <div id="custom-wl-chips" class="wl-chips-box">
+          <span class="wl-chips-empty">No tickers added yet</span>
+        </div>
+
+        <button type="button" id="btn-wl-save-custom" class="wl-save-btn" onclick="App.Screener.saveCustomWatchlist()">Save Watchlist</button>
+      </div>
+
+      <!-- Mode 2: TradingView URL Importer -->
+      <div id="wl-panel-tv" class="wl-panel" style="display: none;">
+        <div class="wl-field">
+          <label for="input-tv-url">TradingView Public Watchlist URL</label>
+          <input type="url" id="input-tv-url" placeholder="https://in.tradingview.com/watchlists/204707867/" autocomplete="off">
+        </div>
+        <div class="wl-field">
+          <label for="input-tv-name">Custom Name (Optional)</label>
+          <input type="text" id="input-tv-name" placeholder="Auto-detected if blank" autocomplete="off">
+        </div>
+        <button id="btn-modal-submit" type="button" class="wl-save-btn">
+          <span>Import &amp; Sync</span>
+        </button>
+      </div>
+
+      <div id="modal-status" class="wm-status-box" style="display: none;"></div>
+
+      <div class="wl-saved-section">
+        <span class="wm-tags-label">Saved Watchlists</span>
+        <div id="custom-lists-tags" class="wm-tags-list">
+          <span class="empty-custom">None added yet</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive New-User Onboarding Demo Modal -->
+  <div id="modal-onboarding-tour" class="tour-modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="tour-step-title">
+    <div class="tour-modal-card">
+      <div class="tour-header">
+        <span id="tour-step-counter" class="tour-step-counter">Step 1 of 5</span>
+        <button type="button" id="btn-tour-skip" class="tour-skip-btn" onclick="App.Tour.close(true)">Skip</button>
+      </div>
+      <div class="tour-body">
+        <div id="tour-step-icon" class="tour-icon-badge">📊</div>
+        <h3 id="tour-step-title" class="tour-title">Market Screener</h3>
+        <p id="tour-step-desc" class="tour-desc"></p>
+        <ul id="tour-step-tips" class="tour-tips"></ul>
+        <button type="button" id="btn-tour-try" class="tour-try-btn" onclick="App.Tour.jumpToTab()">Open Screener →</button>
+      </div>
+      <div class="tour-footer">
+        <div id="tour-dots" class="tour-dots"></div>
+        <div class="tour-nav-btns">
+          <button type="button" id="btn-tour-prev" class="tour-btn-sec" onclick="App.Tour.prev()">Back</button>
+          <button type="button" id="btn-tour-next" class="tour-btn-pri" onclick="App.Tour.next()">Next</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Dismissible PWA Install Prompt Banner (shown on mobile phones) -->
+  <div id="mobile-install-banner" class="mobile-install-banner" style="display: none;">
+    <div class="mobile-install-banner-text">
+      <strong id="mobile-banner-title">Install STRATLAB App</strong>
+      <span id="mobile-banner-sub">Add to Home Screen for full-screen trading terminal</span>
+    </div>
+    <div class="mobile-install-banner-actions">
+      <button type="button" id="btn-banner-install" class="btn-primary btn-xs" onclick="App.Mobile.handleBannerInstall()">Install</button>
+      <button type="button" class="btn-subtle btn-xs" onclick="App.Mobile.dismissBanner()" aria-label="Dismiss">&times;</button>
+    </div>
+  </div>
+
+  <!-- Bottom Sticky Native-Style App Navigation (Mobile <= 768px) -->
+  <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Mobile Navigation">
+    <button type="button" class="mobile-nav-btn active" data-tab="lookback">
+      <span class="mobile-nav-icon">📊</span>
+      <span class="mobile-nav-label">Screener</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-tab="news">
+      <span class="mobile-nav-icon">📰</span>
+      <span class="mobile-nav-label">News</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-tab="paper">
+      <span class="mobile-nav-icon">💼</span>
+      <span class="mobile-nav-label">Paper</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-tab="backtest">
+      <span class="mobile-nav-icon">🧪</span>
+      <span class="mobile-nav-label">Tester</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-tab="mcx">
+      <span class="mobile-nav-icon">🔥</span>
+      <span class="mobile-nav-label">F&amp;O</span>
+    </button>
+  </nav>
+
+  <!-- TradingView Lightweight Charts Library (local vendor bundle + CDN fallback in app.js) -->
+  <script src="/static/vendor/lightweight-charts.standalone.production.js?v=4.1.3"></script>
+  <script src="/static/app.js?v=150.0"></script>
 
 </body>
 
